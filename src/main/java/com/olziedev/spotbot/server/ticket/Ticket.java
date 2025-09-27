@@ -102,8 +102,8 @@ public class Ticket {
                             try {
                                 PrivateChannel dm = member.getUser().openPrivateChannel().complete();
                                 SpotMessage spotMessage = new SpotMessage(Configuration.getLang().getSection("lang.transcript-user-sent-owner"), null);
-                                spotMessage.replaceOptions("%closed%", creator);
-                                spotMessage.replaceOptions("%creator%", manager.jda.getUserById(this.userID).getAsTag());
+                                spotMessage.replaceOptions("%closed%", closed.getUser().getAsTag());
+                                spotMessage.replaceOptions("%creator%", creator);
                                 spotMessage.replaceOptions("%category%", this.getCategory().getLabel());
                                 spotMessage.replaceOptions("%date%", "<t:" + date + ">");
                                 spotMessage.replaceOptions("%url%", url);
@@ -128,8 +128,8 @@ public class Ticket {
                     try {
                         PrivateChannel dm = member.getUser().openPrivateChannel().complete();
                         SpotMessage spotMessage = new SpotMessage(Configuration.getLang().getSection("lang.transcript-user-sent"), null);
-                        spotMessage.replaceOptions("%closed%", creator);
-                        spotMessage.replaceOptions("%creator%", manager.jda.getUserById(this.userID).getAsTag());
+                        spotMessage.replaceOptions("%closed%", closed.getUser().getAsTag());
+                        spotMessage.replaceOptions("%creator%", creator);
                         spotMessage.replaceOptions("%category%", this.getCategory().getLabel());
                         spotMessage.replaceOptions("%date%", "<t:" + date + ">");
                         spotMessage.replaceOptions("%url%", url);
@@ -153,8 +153,8 @@ public class Ticket {
             try {
                 TextChannel textChannel = manager.getJDA().getTextChannelById(Configuration.getConfig().getLong("settings.ticket.transcript-channel-id"));
                 SpotMessage spotMessage = new SpotMessage(Configuration.getLang().getSection("lang.transcript-sent"), null);
-                spotMessage.replaceOptions("%closed%", creator);
-                spotMessage.replaceOptions("%creator%", manager.jda.getUserById(this.userID).getAsTag());
+                spotMessage.replaceOptions("%closed%", closed.getUser().getAsTag());
+                spotMessage.replaceOptions("%creator%", creator);
                 spotMessage.replaceOptions("%category%", this.getCategory().getLabel());
                 spotMessage.replaceOptions("%date%", "<t:" + date + ">");
                 spotMessage.replaceOptions("%url%", url);
