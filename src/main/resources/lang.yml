@@ -109,6 +109,25 @@ lang:
   transcript-sent:
     content: "Closed by: %closed%\nCreator: %creator%\nCategory: %category%\nDate closed: %date%\nTranscript: %url%"
   ticket-open: "You already have a ticket open! %channel%"
+  no-tickets-found:
+    content: "No tickets found for %user%!"
+  user-tickets:
+    embed:
+      title: "Tickets for %user% (%page%/%pages%)"
+      description: "%total% ticket(s) found, showing %type%.\n\n%tickets%"
+      color: "#fcba03"
+      timestamp: true
+    buttons:
+      1:
+        id: "viewtickets_previous"
+        name: "Previous"
+        type: "DANGER"
+        disabled: false
+      2:
+        id: "viewtickets_next"
+        name: "Next"
+        type: "SUCCESS"
+        disabled: false
   suggestion-members:
     embed:
       title: "Suggestion (%page%/%pages%)"

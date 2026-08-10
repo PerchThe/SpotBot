@@ -218,6 +218,22 @@ purge-command:
       description: "The amount to purge."
       type: "INTEGER"
       required: true
+viewtickets-command:
+  command: "viewtickets"
+  description: "View a user's past tickets."
+  roles:
+    - "0"
+  options:
+    user:
+      name: "user"
+      description: "The user whose tickets you want to view."
+      type: "USER"
+      required: true
+    type:
+      name: "type"
+      description: "Only show tickets of this type (support, bugreport, appeal...)."
+      type: "STRING"
+      required: false
 viewsuggestions-command:
   command: "viewsuggestions"
   description: "View who's suggested."
@@ -230,10 +246,10 @@ viewsuggestions-command:
       type: "INTEGER"
       required: true
     status:
-        name: "status"
-        description: "The status of the suggestion."
-        type: "STRING"
-        required: true
-        choices:
-          Agree: "AGREE"
-          Disagree: "DISAGREE"
+      name: "status"
+      description: "The status of the suggestion."
+      type: "STRING"
+      required: true
+      choices:
+        Agree: "AGREE"
+        Disagree: "DISAGREE"
