@@ -6,6 +6,8 @@ import com.olziedev.olziecommand.framework.executor.SlashExecutor;
 import com.olziedev.spotbot.message.SpotMessage;
 import com.olziedev.spotbot.utils.Configuration;
 import de.leonhard.storage.sections.FlatFileSection;
+import net.dv8tion.jda.api.entities.Member;
+import net.dv8tion.jda.api.entities.User;
 import net.dv8tion.jda.api.interactions.commands.OptionMapping;
 import net.dv8tion.jda.api.interactions.commands.OptionType;
 import net.dv8tion.jda.api.interactions.commands.build.OptionData;
@@ -37,8 +39,10 @@ public class HelpCommand extends SlashCommand {
         SpotMessage spotMessage = new SpotMessage(Configuration.getLang().getSection("lang.help-menu"), cmd);
         if (spotMessage.hasEmbed()) {
             OptionMapping command = cmd.getOption("command");
+            Member member = cmd.getMember();
+            User user = member == null ? null : member.getUser();
             for (FrameworkCommand cmds : olzieCommand.getCommands()) {
-                if (olzieCommand.noPermission(cmds, cmd.getMember())) continue;
+                if (olzieCommand.noPermission(cmds, member, user)) continue;
                 if (command != null && (!cmds.getName().startsWith(command.getAsString()) && !cmds.getName().contains(command.getAsString())))
                     continue;
 
