@@ -218,6 +218,17 @@ purge-command:
       description: "The amount to purge."
       type: "INTEGER"
       required: true
+ticketleaderboard-command:
+  command: "ticketleaderboard"
+  description: "See who has opened the most tickets."
+  roles:
+    - "0"
+  options:
+    type:
+      name: "type"
+      description: "Rank by one ticket type (support, bugreport, appeal...). Omit for overall."
+      type: "STRING"
+      required: false
 viewtickets-command:
   command: "viewtickets"
   description: "View a user's past tickets."

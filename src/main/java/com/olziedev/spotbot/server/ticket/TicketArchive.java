@@ -67,6 +67,25 @@ public class TicketArchive {
         return transcripts;
     }
 
+    /**
+     * Every Discord user ID that has at least one archived transcript folder on disk.
+     */
+    public static List<Long> getArchivedUserIDs() {
+        File root = new File(Configuration.getConfig().getString("settings.ticket.local-html"));
+        File[] folders = root.listFiles(File::isDirectory);
+        if (folders == null) return Collections.emptyList();
+
+        List<Long> users = new ArrayList<>();
+        for (File folder : folders) {
+            try {
+                users.add(Long.parseLong(folder.getName()));
+            } catch (NumberFormatException ignored) {
+                // Not a user folder (the site's own assets, admin pages, etc).
+            }
+        }
+        return users;
+    }
+
     private static String readTitle(File file) {
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
             StringBuilder head = new StringBuilder();
@@ -98,20 +117,33 @@ public class TicketArchive {
     }
 
     /**
-     * The configured category this transcript's type belongs to, or null if the category has since
-     * been renamed or removed from the config.
+     * The configured category for a raw ticket type, or null if the category has since been renamed
+     * or removed from the config.
      */
-    public TicketCategory getCategory() {
+    public static TicketCategory getCategory(String type) {
         return SpotBot.getServer().getTicketCreator().getCategories().stream()
-                .filter(x -> x.getName() != null && this.type.equalsIgnoreCase(parseType(x.getName())))
+                .filter(x -> x.getName() != null && type.equalsIgnoreCase(parseType(x.getName())))
                 .findFirst()
                 .orElse(null);
     }
 
+    /** The category's configured label when it still exists, otherwise the raw type. */
+    public static String getDisplayName(String type) {
+        TicketCategory category = getCategory(type);
+        return category == null ? type : category.getLabel();
+    }
+
+    /**
+     * The configured category this transcript's type belongs to, or null if the category has since
+     * been renamed or removed from the config.
+     */
+    public TicketCategory getCategory() {
+        return getCategory(this.type);
+    }
+
     /** The category's configured label when it still exists, otherwise the raw type from the title. */
     public String getDisplayName() {
-        TicketCategory category = this.getCategory();
-        return category == null ? this.type : category.getLabel();
+        return getDisplayName(this.type);
     }
 
     public String getEmoji() {

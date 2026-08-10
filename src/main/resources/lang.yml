@@ -109,6 +109,25 @@ lang:
   transcript-sent:
     content: "Closed by: %closed%\nCreator: %creator%\nCategory: %category%\nDate closed: %date%\nTranscript: %url%"
   ticket-open: "You already have a ticket open! %channel%"
+  no-leaderboard-data:
+    content: "No tickets have been archived for %type% yet!"
+  ticket-leaderboard:
+    embed:
+      title: "Ticket leaderboard — %type% (%page%/%pages%)"
+      description: "%total% ticket(s) across %users% user(s).\n\n%leaderboard%"
+      color: "#fcba03"
+      timestamp: true
+    buttons:
+      1:
+        id: "leaderboard_previous"
+        name: "Previous"
+        type: "DANGER"
+        disabled: false
+      2:
+        id: "leaderboard_next"
+        name: "Next"
+        type: "SUCCESS"
+        disabled: false
   no-tickets-found:
     content: "No tickets found for %user%!"
   user-tickets:
