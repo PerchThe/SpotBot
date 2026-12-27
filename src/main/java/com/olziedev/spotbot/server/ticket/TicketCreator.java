@@ -5,6 +5,7 @@ import com.olziedev.spotbot.SpotBot;
 import com.olziedev.spotbot.managers.DatabaseManager;
 import com.olziedev.spotbot.message.SpotMessage;
 import com.olziedev.spotbot.utils.Configuration;
+import com.olziedev.spotbot.utils.IgnValidator;
 import com.olziedev.spotbot.utils.MinecraftTagRenderer;
 import com.olziedev.spotbot.utils.PterodactylTagService;
 import de.leonhard.storage.sections.FlatFileSection;
@@ -132,7 +133,8 @@ public class TicketCreator {
                                 detectedTag = answer.trim();
                             }
                             if (question.toLowerCase().contains("in-game name") && !answer.trim().isEmpty()) {
-                                detectedIgn = answer.trim();
+                                IgnValidator.ValidationResult vr = IgnValidator.validate(answer.trim());
+                                detectedIgn = vr.valid ? vr.canonicalName : answer.trim();
                             }
                         }
                         answersMessage.replaceOptions("%ping%", pings.toString().trim());
@@ -206,6 +208,53 @@ public class TicketCreator {
                 ACTIVE_SETUP_CHANNELS.remove(channel.getIdLong());
                 SpotBot.getDatabaseManager().getTicket(channel).deleteTicket();
                 channel.delete().queue();
+                return;
+            }
+            String currentQuestion = questions.get(position);
+            if (currentQuestion.toLowerCase().contains("in-game name")) {
+                SpotBot.getExecutor().submit(() -> {
+                    IgnValidator.ValidationResult result = IgnValidator.validate(msg);
+                    if (!result.valid) {
+                        channel.sendMessage(result.errorMessage).queue(errMsg ->
+                                this.waitForAnswer(channel, member, questions, position, answers, consumer));
+                        return;
+                    }
+                    answers.add(event.getMessage());
+                    this.sendQuestionMessage(channel, member, questions, position + 1, answers, consumer);
+                });
+                return;
+            }
+            answers.add(event.getMessage());
+            this.sendQuestionMessage(channel, member, questions, position + 1, answers, consumer);
+        }, 10, TimeUnit.MINUTES, () -> {
+            ACTIVE_SETUP_CHANNELS.remove(channel.getIdLong());
+            SpotBot.getDatabaseManager().getTicket(channel).deleteTicket();
+            channel.delete().queue();
+        });
+    }
+
+    private void waitForAnswer(TextChannel channel, Member member, List<String> questions, int position, List<Message> answers, Consumer<List<Message>> consumer) {
+        SpotBot.getEventWaiter().waitEvent(GuildMessageReceivedEvent.class, condition ->
+                condition.getChannel().getIdLong() == channel.getIdLong() && condition.getAuthor().getIdLong() == member.getIdLong(), event -> {
+            String msg = event.getMessage().getContentRaw();
+            if (msg.equalsIgnoreCase("cancel")) {
+                ACTIVE_SETUP_CHANNELS.remove(channel.getIdLong());
+                SpotBot.getDatabaseManager().getTicket(channel).deleteTicket();
+                channel.delete().queue();
+                return;
+            }
+            String currentQuestion = questions.get(position);
+            if (currentQuestion.toLowerCase().contains("in-game name")) {
+                SpotBot.getExecutor().submit(() -> {
+                    IgnValidator.ValidationResult result = IgnValidator.validate(msg);
+                    if (!result.valid) {
+                        channel.sendMessage(result.errorMessage).queue(errMsg ->
+                                this.waitForAnswer(channel, member, questions, position, answers, consumer));
+                        return;
+                    }
+                    answers.add(event.getMessage());
+                    this.sendQuestionMessage(channel, member, questions, position + 1, answers, consumer);
+                });
                 return;
             }
             answers.add(event.getMessage());

@@ -4,6 +4,7 @@ import com.olziedev.spotbot.SpotBot;
 import com.olziedev.spotbot.events.SpotEvent;
 import com.olziedev.spotbot.managers.DatabaseManager;
 import com.olziedev.spotbot.utils.Configuration;
+import com.olziedev.spotbot.utils.IgnValidator;
 import com.olziedev.spotbot.utils.PterodactylTagService;
 import net.dv8tion.jda.api.EmbedBuilder;
 import net.dv8tion.jda.api.JDA;
@@ -126,22 +127,25 @@ public class TagAddButtonEvent extends SpotEvent {
                     msgEvent.getMessage().delete().queue(null, err -> {});
                     if (input.equalsIgnoreCase("cancel")) return;
 
-                    String newIgn = PterodactylTagService.sanitizeIgn(input);
-                    if (newIgn.isEmpty()) {
-                        channel.sendMessage("Invalid IGN. Click **Set IGN** again to retry.").queue();
-                        return;
-                    }
-                    PterodactylTagService.updatePendingIgn(pendingId, newIgn);
-                    PterodactylTagService.TicketTagBinding binding = PterodactylTagService.getTicketTagBinding(pending.channelId);
+                    SpotBot.getExecutor().submit(() -> {
+                        IgnValidator.ValidationResult check = IgnValidator.validate(input);
+                        if (!check.valid) {
+                            channel.sendMessage(check.errorMessage + " Click **Set IGN** again to retry.").queue();
+                            return;
+                        }
+                        String newIgn = check.canonicalName;
+                        PterodactylTagService.updatePendingIgn(pendingId, newIgn);
+                        PterodactylTagService.TicketTagBinding binding = PterodactylTagService.getTicketTagBinding(pending.channelId);
 
-                    Button mainBtn = (binding != null && binding.ign.equalsIgnoreCase(newIgn))
-                            ? Button.primary(PterodactylTagService.BUTTON_PREFIX + pendingId,
-                                    "Update Tag (" + newIgn + " • " + binding.displayKey + ")")
-                            : Button.success(PterodactylTagService.BUTTON_PREFIX + pendingId,
-                                    "Add Tag to Server (" + newIgn + ")");
-                    Button ignBtn = Button.secondary(PterodactylTagService.BUTTON_SET_IGN_PREFIX + pendingId, "Set IGN");
+                        Button mainBtn = (binding != null && binding.ign.equalsIgnoreCase(newIgn))
+                                ? Button.primary(PterodactylTagService.BUTTON_PREFIX + pendingId,
+                                        "Update Tag (" + newIgn + " • " + binding.displayKey + ")")
+                                : Button.success(PterodactylTagService.BUTTON_PREFIX + pendingId,
+                                        "Add Tag to Server (" + newIgn + ")");
+                        Button ignBtn = Button.secondary(PterodactylTagService.BUTTON_SET_IGN_PREFIX + pendingId, "Set IGN");
 
-                    event.getMessage().editMessageComponents(ActionRow.of(mainBtn, ignBtn)).queue(null, err -> {});
+                        event.getMessage().editMessageComponents(ActionRow.of(mainBtn, ignBtn)).queue(null, err -> {});
+                    });
                 },
                 60, TimeUnit.SECONDS,
                 () -> {}
