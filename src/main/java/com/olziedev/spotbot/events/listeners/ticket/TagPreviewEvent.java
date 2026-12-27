@@ -50,7 +50,7 @@ public class TagPreviewEvent extends SpotEvent {
                     EmbedBuilder embed = new EmbedBuilder()
                             .setTitle("Minecraft Tag Preview")
                             .setDescription("Here's how your tag will look in Minecraft! Let us know if you'd like any changes.")
-                            .setColor(new Color(0xFEC300))
+                            .setColor(new Color(0x7DB597))
                             .setImage("attachment://tag-preview.png");
 
                     channel.sendMessageEmbeds(embed.build())
