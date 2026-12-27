@@ -330,24 +330,24 @@ public final class MinecraftTagRenderer {
         String chatLine = "&f" + cleanName + " " + rawTag;
         List<StyledToken> chatTokens = tokenize(chatLine);
 
-        // Minecraft pixel unit scale:
-        // Big preview: 1 MC pixel = 4px (32px tall glyphs)
-        // Chat preview: 1 MC pixel = 3px (24px tall glyphs — matches Minecraft GUI Scale 3)
+        // Minecraft pixel unit scale (even integer units so Unifont's 0.5-MC-px grid aligns to exact pixels!):
+        // Big preview: 1 MC pixel = 4px (32px tall glyphs, 2px Unifont pixels)
+        // Chat preview: 1 MC pixel = 2px (16px tall glyphs, 1px Unifont pixels — exact Minecraft GUI Scale 2)
         int bigUnit = 4;
-        int chatUnit = 3;
+        int chatUnit = 2;
 
         int bigWidth = measureTokens(tagTokens, bigUnit);
         int chatWidth = measureTokens(chatTokens, chatUnit);
 
         int padX = 24;
         int padY = 18;
-        int gap = 16;
+        int gap = 14;
 
         int contentW = Math.max(bigWidth, chatWidth);
-        int imgW = Math.max(460, Math.min(1500, contentW + padX * 2 + 24));
+        int imgW = Math.max(420, Math.min(1500, contentW + padX * 2 + 24));
 
         int bigBarH = 14 * bigUnit;   // 56px
-        int chatBarH = 13 * chatUnit; // 39px
+        int chatBarH = 14 * chatUnit; // 28px
         int imgH = padY * 2 + bigBarH + gap + chatBarH;
 
         BufferedImage image = new BufferedImage(imgW, imgH, BufferedImage.TYPE_INT_ARGB);
@@ -372,7 +372,7 @@ public final class MinecraftTagRenderer {
         int y2 = y1 + bigBarH + gap;
         g.setColor(new Color(0, 0, 0, 145));
         g.fillRect(barX, y2, barW, chatBarH);
-        drawTokens(g, chatTokens, padX, y2 + 2 * chatUnit + (chatUnit / 2), chatUnit);
+        drawTokens(g, chatTokens, padX, y2 + 3 * chatUnit, chatUnit);
 
         g.dispose();
 
@@ -486,22 +486,20 @@ public final class MinecraftTagRenderer {
 
     private static void drawUnifontGlyph(Graphics2D g, UnifontGlyph ug, int x, int y, int unit, Color color, boolean bold, boolean italic) {
         g.setColor(color);
-        // Unifont is 16px tall; render into Minecraft's 8*unit height -> each unifont px = unit/2.0
-        double sub = unit / 2.0;
-        int cellW = Math.max(1, (int) Math.ceil(sub));
-        int cellH = Math.max(1, (int) Math.ceil(sub));
+        // Unifont is 16px tall; with even unit (4 or 2), sub is an exact integer (2px or 1px)!
+        int sub = Math.max(1, unit / 2);
 
         for (int row = 0; row < 16; row++) {
             int bits = ug.rows[row];
             if (bits == 0) continue;
-            int italicShift = italic ? (int) Math.round(((15 - row) / 6.0) * sub) : 0;
+            int italicShift = italic ? ((15 - row) / 5) * sub : 0;
             for (int col = ug.minX; col <= ug.maxX; col++) {
                 if (((bits >> (ug.rawWidth - 1 - col)) & 1) != 0) {
-                    int px = x + (int) Math.round((col - ug.minX) * sub) + italicShift;
-                    int py = y + (int) Math.round(row * sub);
-                    g.fillRect(px, py, cellW, cellH);
+                    int px = x + (col - ug.minX) * sub + italicShift;
+                    int py = y + row * sub;
+                    g.fillRect(px, py, sub, sub);
                     if (bold) {
-                        g.fillRect(px + cellW, py, cellW, cellH);
+                        g.fillRect(px + sub, py, sub, sub);
                     }
                 }
             }

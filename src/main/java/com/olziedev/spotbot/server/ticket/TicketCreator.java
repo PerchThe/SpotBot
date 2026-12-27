@@ -6,6 +6,7 @@ import com.olziedev.spotbot.managers.DatabaseManager;
 import com.olziedev.spotbot.message.SpotMessage;
 import com.olziedev.spotbot.utils.Configuration;
 import com.olziedev.spotbot.utils.MinecraftTagRenderer;
+import com.olziedev.spotbot.utils.PterodactylTagService;
 import de.leonhard.storage.sections.FlatFileSection;
 import net.dv8tion.jda.api.EmbedBuilder;
 import net.dv8tion.jda.api.JDA;
@@ -16,6 +17,7 @@ import net.dv8tion.jda.api.entities.Message;
 import net.dv8tion.jda.api.entities.TextChannel;
 import net.dv8tion.jda.api.events.message.guild.GuildMessageReceivedEvent;
 import net.dv8tion.jda.api.interactions.components.ActionRow;
+import net.dv8tion.jda.api.interactions.components.Button;
 import net.dv8tion.jda.api.interactions.components.selections.SelectionMenu;
 import net.dv8tion.jda.api.requests.restaction.ChannelAction;
 import net.dv8tion.jda.api.requests.restaction.MessageAction;
@@ -161,9 +163,15 @@ public class TicketCreator {
                                                 .setDescription("Here's how your tag will look in Minecraft! Let us know if you'd like any changes.")
                                                 .setColor(new java.awt.Color(0x7DB597))
                                                 .setImage("attachment://tag-preview.png");
-                                        channel.sendMessageEmbeds(preview.build())
-                                                .addFile(png, "tag-preview.png")
-                                                .queue();
+                                        MessageAction previewAction = channel.sendMessageEmbeds(preview.build())
+                                                .addFile(png, "tag-preview.png");
+                                        if (channel.getName().toLowerCase().startsWith("customtag-") && PterodactylTagService.isConfigured()) {
+                                            String pendingId = PterodactylTagService.registerPending(tagToRender, ignForRender, channel.getIdLong());
+                                            previewAction = previewAction.setActionRows(ActionRow.of(
+                                                    Button.success(PterodactylTagService.BUTTON_PREFIX + pendingId, "Add Tag to Server (" + ignForRender + ")")
+                                            ));
+                                        }
+                                        previewAction.queue();
                                     } catch (Exception ex) {
                                         ex.printStackTrace();
                                     }

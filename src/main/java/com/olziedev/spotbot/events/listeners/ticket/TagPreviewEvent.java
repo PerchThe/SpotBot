@@ -6,16 +6,26 @@ import com.olziedev.spotbot.managers.DatabaseManager;
 import com.olziedev.spotbot.server.ticket.Ticket;
 import com.olziedev.spotbot.server.ticket.TicketCreator;
 import com.olziedev.spotbot.utils.MinecraftTagRenderer;
+import com.olziedev.spotbot.utils.PterodactylTagService;
 import net.dv8tion.jda.api.EmbedBuilder;
 import net.dv8tion.jda.api.JDA;
+import net.dv8tion.jda.api.entities.Message;
+import net.dv8tion.jda.api.entities.MessageEmbed;
 import net.dv8tion.jda.api.entities.TextChannel;
 import net.dv8tion.jda.api.events.message.guild.GuildMessageReceivedEvent;
+import net.dv8tion.jda.api.interactions.components.ActionRow;
+import net.dv8tion.jda.api.interactions.components.Button;
+import net.dv8tion.jda.api.requests.restaction.MessageAction;
 import org.jetbrains.annotations.NotNull;
 
 import java.awt.Color;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class TagPreviewEvent extends SpotEvent {
+
+    private static final Pattern IGN_PATTERN = Pattern.compile("(?is)in-game name\\??\\*\\*\\s*\\n\\s*([A-Za-z0-9_.]{2,20})");
 
     public TagPreviewEvent(JDA jda, DatabaseManager manager) {
         super(jda, manager);
@@ -37,30 +47,62 @@ public class TagPreviewEvent extends SpotEvent {
         List<String> tagBlocks = MinecraftTagRenderer.extractTagBlocks(raw);
         if (tagBlocks.isEmpty()) return;
 
-        String displayName = event.getMember() != null
+        String fallbackName = event.getMember() != null
                 ? event.getMember().getEffectiveName()
                 : event.getAuthor().getName();
 
         SpotBot.getExecutor().submit(() -> {
+            String ign = resolveTicketIgn(channel, fallbackName);
             int count = 0;
             for (String tag : tagBlocks) {
                 if (count >= 3) break; // Safety cap per message
                 try {
-                    byte[] png = MinecraftTagRenderer.renderTagPreview(tag, displayName);
+                    byte[] png = MinecraftTagRenderer.renderTagPreview(tag, ign);
                     EmbedBuilder embed = new EmbedBuilder()
                             .setTitle("Minecraft Tag Preview")
                             .setDescription("Here's how your tag will look in Minecraft! Let us know if you'd like any changes.")
                             .setColor(new Color(0x7DB597))
                             .setImage("attachment://tag-preview.png");
 
-                    channel.sendMessageEmbeds(embed.build())
-                            .addFile(png, "tag-preview.png")
-                            .queue();
+                    MessageAction action = channel.sendMessageEmbeds(embed.build())
+                            .addFile(png, "tag-preview.png");
+
+                    if (isTagChannel && PterodactylTagService.isConfigured()) {
+                        String pendingId = PterodactylTagService.registerPending(tag, ign, channel.getIdLong());
+                        action = action.setActionRows(ActionRow.of(
+                                Button.success(PterodactylTagService.BUTTON_PREFIX + pendingId, "Add Tag to Server (" + ign + ")")
+                        ));
+                    }
+
+                    action.queue();
                     count++;
                 } catch (Exception ex) {
                     ex.printStackTrace();
                 }
             }
         });
+    }
+
+    private String resolveTicketIgn(TextChannel channel, String fallback) {
+        try {
+            List<Message> history = channel.getHistoryFromBeginning(10).complete().getRetrievedHistory();
+            for (Message msg : history) {
+                for (MessageEmbed embed : msg.getEmbeds()) {
+                    String desc = embed.getDescription();
+                    if (desc != null) {
+                        Matcher m = IGN_PATTERN.matcher(desc);
+                        if (m.find()) {
+                            return m.group(1).trim();
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        String chName = channel.getName();
+        if (chName.toLowerCase().startsWith("customtag-") && chName.length() > "customtag-".length()) {
+            return chName.substring("customtag-".length());
+        }
+        return fallback;
     }
 }
