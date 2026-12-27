@@ -33,8 +33,9 @@ public class TagAddButtonEvent extends SpotEvent {
     public void onButtonClick(@NotNull ButtonClickEvent event) {
         String componentId = event.getComponentId();
         boolean isAdd = componentId.startsWith(PterodactylTagService.BUTTON_PREFIX);
+        boolean isForceAdd = componentId.startsWith(PterodactylTagService.BUTTON_FORCE_PREFIX);
         boolean isSetIgn = componentId.startsWith(PterodactylTagService.BUTTON_SET_IGN_PREFIX);
-        if (!isAdd && !isSetIgn) return;
+        if (!isAdd && !isForceAdd && !isSetIgn) return;
 
         Member member = event.getMember();
         if (member == null || !isStaff(member)) {
@@ -47,9 +48,14 @@ public class TagAddButtonEvent extends SpotEvent {
             return;
         }
 
-        String pendingId = isAdd
-                ? componentId.substring(PterodactylTagService.BUTTON_PREFIX.length())
-                : componentId.substring(PterodactylTagService.BUTTON_SET_IGN_PREFIX.length());
+        String pendingId;
+        if (isAdd) {
+            pendingId = componentId.substring(PterodactylTagService.BUTTON_PREFIX.length());
+        } else if (isForceAdd) {
+            pendingId = componentId.substring(PterodactylTagService.BUTTON_FORCE_PREFIX.length());
+        } else {
+            pendingId = componentId.substring(PterodactylTagService.BUTTON_SET_IGN_PREFIX.length());
+        }
 
         PterodactylTagService.PendingTag pending = PterodactylTagService.getPending(pendingId);
         if (pending == null) {
@@ -62,10 +68,11 @@ public class TagAddButtonEvent extends SpotEvent {
             return;
         }
 
+        final boolean requireVoucher = !isForceAdd;
         event.deferReply(false).queue(hook -> SpotBot.getExecutor().submit(() -> {
             try {
                 PterodactylTagService.AddResult result = PterodactylTagService.upsertCustomTag(
-                        pending.channelId, pending.ign, pending.rawTag
+                        pending.channelId, pending.ign, pending.rawTag, requireVoucher
                 );
                 PterodactylTagService.removePending(pendingId);
 
@@ -88,6 +95,17 @@ public class TagAddButtonEvent extends SpotEvent {
                         .setDescription(body)
                         .setColor(new Color(0x48AB76));
                 hook.sendMessageEmbeds(done.build()).queue();
+            } catch (PterodactylTagService.VoucherMissingException vex) {
+                EmbedBuilder missing = new EmbedBuilder()
+                        .setTitle("Custom Tag Voucher Not Found")
+                        .setDescription(
+                                "Couldn't find a **Custom Tag Voucher** in **" + pending.ign + "**'s inventory or ender chest.\n"
+                                        + "Please put the voucher in your inventory or ender chest, then staff can click **Add Tag to Server** again!"
+                        )
+                        .setColor(new Color(0xFF5555));
+                hook.sendMessageEmbeds(missing.build())
+                        .addActionRow(Button.secondary(PterodactylTagService.BUTTON_FORCE_PREFIX + pendingId, "Staff Override (No Voucher)"))
+                        .queue();
             } catch (Exception ex) {
                 ex.printStackTrace();
                 hook.sendMessage("Failed to update tag on server: `" + ex.getMessage() + "`").queue();

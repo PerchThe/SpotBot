@@ -31,7 +31,9 @@ public final class PterodactylTagService {
 
     public static final String BUTTON_PREFIX = "spotbot_add_tag:";
     public static final String BUTTON_SET_IGN_PREFIX = "spotbot_set_tag_ign:";
+    public static final String BUTTON_FORCE_PREFIX = "spotbot_force_tag:";
     private static final String CUSTOM_TAGS_PATH = "/plugins/PerchTags/categories/custom.yml";
+    private static final String VOUCHER_RESULT_PATH = "/plugins/PerchTags/voucher_result.txt";
     private static final Map<String, PendingTag> PENDING = new ConcurrentHashMap<>();
 
     private PterodactylTagService() {
@@ -102,9 +104,10 @@ public final class PterodactylTagService {
     }
 
     /**
-     * Adds a new custom tag for this ticket, OR updates the exact displayKey already created by this ticket.
+     * Adds a new custom tag for this ticket (verifying & consuming a Custom Tag Voucher first unless requireVoucher=false),
+     * OR updates the exact displayKey already created by this ticket without consuming another voucher.
      */
-    public static AddResult upsertCustomTag(long channelId, String requestedIgn, String rawTag) throws Exception {
+    public static AddResult upsertCustomTag(long channelId, String requestedIgn, String rawTag, boolean requireVoucher) throws Exception {
         String baseUrl = Configuration.getConfig().getString("settings.pterodactyl.url");
         if (baseUrl == null || baseUrl.trim().isEmpty()) {
             baseUrl = "https://mc.bloom.host/api/client";
@@ -122,17 +125,25 @@ public final class PterodactylTagService {
             throw new IllegalArgumentException("Could not determine a valid Minecraft IGN. Use 'Set IGN' first.");
         }
 
+        // If this ticket already created a specific displayKey for this player, update ONLY that key in-place (no new voucher)!
+        String targetDisplayKey = (existingBinding != null && existingBinding.ign.equalsIgnoreCase(cleanIgn))
+                ? existingBinding.displayKey
+                : null;
+
+        // For brand-new tags, verify and consume a Custom Tag Voucher via PerchTags (online + offline OpenInv) first!
+        if (targetDisplayKey == null && requireVoucher) {
+            VoucherCheckResult check = verifyAndConsumeVoucher(baseUrl, serverId, apiKey, cleanIgn);
+            if (!check.success) {
+                throw new VoucherMissingException(check.detail);
+            }
+        }
+
         String cleanTag = rawTag.replace("\r", "").replace("\n", " ").trim();
         String yamlTag = cleanTag.replace("\\", "\\\\").replace("\"", "\\\"");
 
         String encodedFile = URLEncoder.encode(CUSTOM_TAGS_PATH, "UTF-8");
         String existingYaml = httpRequest(baseUrl + "/servers/" + serverId + "/files/contents?file=" + encodedFile,
                 "GET", apiKey, null, null);
-
-        // If this ticket already created a specific displayKey for this player, update ONLY that key in-place!
-        String targetDisplayKey = (existingBinding != null && existingBinding.ign.equalsIgnoreCase(cleanIgn))
-                ? existingBinding.displayKey
-                : null;
 
         InsertResult result = upsertInCustomYml(existingYaml, cleanIgn, targetDisplayKey, yamlTag);
 
@@ -142,14 +153,52 @@ public final class PterodactylTagService {
         // Save/update binding so future edits in this ticket modify this exact slot
         saveTicketTagBinding(channelId, result.resolvedIgn, result.displayKey);
 
-        // Grant LuckPerms permission, reload PerchTags internally, and redeem voucher on first Add
+        // Grant LuckPerms permission and reload PerchTags internally
         sendConsoleCommand(baseUrl, serverId, apiKey, "lp user " + result.resolvedIgn + " permission set custom." + result.resolvedIgn);
         sendConsoleCommand(baseUrl, serverId, apiKey, "tags reload");
-        if (!result.wasUpdate) {
-            sendConsoleCommand(baseUrl, serverId, apiKey, "tags takevoucher " + result.resolvedIgn);
-        }
 
         return new AddResult(result.resolvedIgn, "custom." + result.resolvedIgn, result.displayKey, result.wasUpdate);
+    }
+
+    private static VoucherCheckResult verifyAndConsumeVoucher(String baseUrl, String serverId, String apiKey, String ign) throws Exception {
+        String reqId = UUID.randomUUID().toString().substring(0, 10);
+        sendConsoleCommand(baseUrl, serverId, apiKey, "tags takevoucher " + ign + " " + reqId);
+
+        String encodedResult = URLEncoder.encode(VOUCHER_RESULT_PATH, "UTF-8");
+        String url = baseUrl + "/servers/" + serverId + "/files/contents?file=" + encodedResult;
+
+        for (int attempt = 0; attempt < 12; attempt++) {
+            Thread.sleep(400);
+            try {
+                String text = httpRequest(url, "GET", apiKey, null, null).trim();
+                if (text.startsWith(reqId + ":")) {
+                    String rest = text.substring(reqId.length() + 1);
+                    int sep = rest.indexOf(':');
+                    String status = sep >= 0 ? rest.substring(0, sep) : rest;
+                    String detail = sep >= 0 ? rest.substring(sep + 1) : "";
+                    return new VoucherCheckResult("OK".equalsIgnoreCase(status), detail);
+                }
+            } catch (Exception ignored) {
+                // File may not exist yet on first poll
+            }
+        }
+        return new VoucherCheckResult(false, "Timed out verifying Custom Tag Voucher for " + ign + " on the server.");
+    }
+
+    public static final class VoucherMissingException extends RuntimeException {
+        public VoucherMissingException(String message) {
+            super(message);
+        }
+    }
+
+    private static final class VoucherCheckResult {
+        final boolean success;
+        final String detail;
+
+        VoucherCheckResult(boolean success, String detail) {
+            this.success = success;
+            this.detail = detail;
+        }
     }
 
     private static InsertResult upsertInCustomYml(String yaml, String ign, String targetDisplayKey, String escapedTag) {
