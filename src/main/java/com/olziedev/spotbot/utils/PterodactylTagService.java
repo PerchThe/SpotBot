@@ -32,8 +32,14 @@ public final class PterodactylTagService {
     public static final String BUTTON_PREFIX = "spotbot_add_tag:";
     public static final String BUTTON_SET_IGN_PREFIX = "spotbot_set_tag_ign:";
     public static final String BUTTON_FORCE_PREFIX = "spotbot_force_tag:";
-    private static final String CUSTOM_TAGS_PATH = "/plugins/PerchTags/categories/custom.yml";
-    private static final String VOUCHER_RESULT_PATH = "/plugins/PerchTags/voucher_result.txt";
+    private static final String[] CUSTOM_TAGS_PATHS = {
+            "/plugins/EvergreenTags/categories/custom.yml",
+            "/plugins/PerchTags/categories/custom.yml"
+    };
+    private static final String[] VOUCHER_RESULT_PATHS = {
+            "/plugins/EvergreenTags/voucher_result.txt",
+            "/plugins/PerchTags/voucher_result.txt"
+    };
     private static final Map<String, PendingTag> PENDING = new ConcurrentHashMap<>();
 
     private PterodactylTagService() {
@@ -141,12 +147,27 @@ public final class PterodactylTagService {
         String cleanTag = rawTag.replace("\r", "").replace("\n", " ").trim();
         String yamlTag = cleanTag.replace("\\", "\\\\").replace("\"", "\\\"");
 
-        String encodedFile = URLEncoder.encode(CUSTOM_TAGS_PATH, "UTF-8");
-        String existingYaml = httpRequest(baseUrl + "/servers/" + serverId + "/files/contents?file=" + encodedFile,
-                "GET", apiKey, null, null);
+        String resolvedCustomTagsPath = null;
+        String existingYaml = null;
+        Exception lastReadErr = null;
+        for (String candidatePath : CUSTOM_TAGS_PATHS) {
+            try {
+                String encoded = URLEncoder.encode(candidatePath, "UTF-8");
+                existingYaml = httpRequest(baseUrl + "/servers/" + serverId + "/files/contents?file=" + encoded,
+                        "GET", apiKey, null, null);
+                resolvedCustomTagsPath = candidatePath;
+                break;
+            } catch (Exception ex) {
+                lastReadErr = ex;
+            }
+        }
+        if (existingYaml == null || resolvedCustomTagsPath == null) {
+            throw lastReadErr != null ? lastReadErr : new RuntimeException("Could not find custom.yml in EvergreenTags or PerchTags.");
+        }
 
         InsertResult result = upsertInCustomYml(existingYaml, cleanIgn, targetDisplayKey, yamlTag);
 
+        String encodedFile = URLEncoder.encode(resolvedCustomTagsPath, "UTF-8");
         httpRequest(baseUrl + "/servers/" + serverId + "/files/write?file=" + encodedFile,
                 "POST", apiKey, "text/plain; charset=utf-8", result.updatedYaml);
 
@@ -164,22 +185,23 @@ public final class PterodactylTagService {
         String reqId = UUID.randomUUID().toString().substring(0, 10);
         sendConsoleCommand(baseUrl, serverId, apiKey, "tags takevoucher " + ign + " " + reqId);
 
-        String encodedResult = URLEncoder.encode(VOUCHER_RESULT_PATH, "UTF-8");
-        String url = baseUrl + "/servers/" + serverId + "/files/contents?file=" + encodedResult;
-
         for (int attempt = 0; attempt < 12; attempt++) {
             Thread.sleep(400);
-            try {
-                String text = httpRequest(url, "GET", apiKey, null, null).trim();
-                if (text.startsWith(reqId + ":")) {
-                    String rest = text.substring(reqId.length() + 1);
-                    int sep = rest.indexOf(':');
-                    String status = sep >= 0 ? rest.substring(0, sep) : rest;
-                    String detail = sep >= 0 ? rest.substring(sep + 1) : "";
-                    return new VoucherCheckResult("OK".equalsIgnoreCase(status), detail);
+            for (String candidatePath : VOUCHER_RESULT_PATHS) {
+                try {
+                    String encodedResult = URLEncoder.encode(candidatePath, "UTF-8");
+                    String url = baseUrl + "/servers/" + serverId + "/files/contents?file=" + encodedResult;
+                    String text = httpRequest(url, "GET", apiKey, null, null).trim();
+                    if (text.startsWith(reqId + ":")) {
+                        String rest = text.substring(reqId.length() + 1);
+                        int sep = rest.indexOf(':');
+                        String status = sep >= 0 ? rest.substring(0, sep) : rest;
+                        String detail = sep >= 0 ? rest.substring(sep + 1) : "";
+                        return new VoucherCheckResult("OK".equalsIgnoreCase(status), detail);
+                    }
+                } catch (Exception ignored) {
+                    // File may not exist yet on first poll or plugin folder not migrated yet
                 }
-            } catch (Exception ignored) {
-                // File may not exist yet on first poll
             }
         }
         return new VoucherCheckResult(false, "Timed out verifying Custom Tag Voucher for " + ign + " on the server.");
