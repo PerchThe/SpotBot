@@ -12,13 +12,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.regex.Pattern;
 
 /**
- * Validates Minecraft in-game names (Java via Mojang API + Bedrock '.' prefix format).
+ * Validates Java Edition Minecraft in-game names via the Mojang API.
  * Gracefully falls back to format-only validation if Mojang's API is unreachable.
  */
 public final class IgnValidator {
 
     private static final Pattern JAVA_IGN = Pattern.compile("^[A-Za-z0-9_]{3,16}$");
-    private static final Pattern BEDROCK_IGN = Pattern.compile("^\\.[A-Za-z0-9_]{3,16}$");
 
     private IgnValidator() {
     }
@@ -32,15 +31,10 @@ public final class IgnValidator {
             return ValidationResult.invalid("Please enter your Minecraft in-game name.");
         }
 
-        // Allow Bedrock/Floodgate names prefixed with '.' (cannot be verified against Mojang API)
-        if (BEDROCK_IGN.matcher(trimmed).matches()) {
-            return ValidationResult.valid(trimmed);
-        }
-
         if (!JAVA_IGN.matcher(trimmed).matches()) {
             return ValidationResult.invalid(
                     "`" + sanitizeDisplay(trimmed) + "` is not a valid Minecraft username. "
-                            + "Usernames must be 3–16 characters (letters, numbers, and underscores only — or start with `.` for Bedrock)."
+                            + "Usernames must be 3–16 characters (letters, numbers, and underscores only)."
             );
         }
 
