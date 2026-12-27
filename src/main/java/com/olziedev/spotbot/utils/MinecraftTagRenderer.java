@@ -2,16 +2,16 @@ package com.olziedev.spotbot.utils;
 
 import javax.imageio.ImageIO;
 import java.awt.Color;
-import java.awt.Font;
-import java.awt.FontMetrics;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
-import java.awt.geom.AffineTransform;
 import java.awt.image.BufferedImage;
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -21,7 +21,15 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.GZIPInputStream;
 
+/**
+ * Pure-pixel Minecraft chat & tag renderer.
+ * Uses zero java.awt.Font / FreeType / Fontconfig calls so it works identically on Alpine Linux containers.
+ * Renders ASCII with authentic Minecraft Mojangles pixel bitmaps, all Unicode (small-caps, math bold,
+ * symbols, Braille, etc.) with GNU Unifont bitmaps (Minecraft's own Unicode fallback), and color emojis
+ * via cached Twemoji PNGs.
+ */
 public final class MinecraftTagRenderer {
 
     private static final Pattern HEX_CODE_PATTERN = Pattern.compile("(?i)(?:[&\u00A7]#[0-9a-f]{6}|[&\u00A7]x(?:[&\u00A7][0-9a-f]){6})");
@@ -50,42 +58,174 @@ public final class MinecraftTagRenderer {
         LEGACY_COLORS = Collections.unmodifiableMap(m);
     }
 
+    // Authentic Minecraft 8px-tall ASCII pixel font (each string row is 1px tall, '#' = lit pixel).
+    private static final Map<Integer, String[]> MC_ASCII = new HashMap<>();
+    static {
+        putMc(' ', new String[]{"   ", "   ", "   ", "   ", "   ", "   ", "   ", "   "});
+        putMc('!', new String[]{"#", "#", "#", "#", "#", " ", "#", " "});
+        putMc('"', new String[]{"# #", "# #", "# #", "   ", "   ", "   ", "   ", "   "});
+        putMc('#', new String[]{" # # ", "#####", " # # ", " # # ", "#####", " # # ", "     ", "     "});
+        putMc('$', new String[]{"  #  ", " ####", "# #  ", " ### ", "  # #", "#### ", "  #  ", "     "});
+        putMc('%', new String[]{"##  #", "## # ", "  #  ", " #   ", "# ## ", "  ## ", "     ", "     "});
+        putMc('&', new String[]{" ##  ", "#  # ", " ##  ", "# ## ", "#  # ", "#  # ", " ## #", "     "});
+        putMc('\'', new String[]{"#", "#", " ", " ", " ", " ", " ", " "});
+        putMc('(', new String[]{"  #", " # ", "#  ", "#  ", "#  ", " # ", "  #", "   "});
+        putMc(')', new String[]{"#  ", " # ", "  #", "  #", "  #", " # ", "#  ", "   "});
+        putMc('*', new String[]{"     ", " # # ", " ### ", "#####", " ### ", " # # ", "     ", "     "});
+        putMc('+', new String[]{"     ", "  #  ", "  #  ", "#####", "  #  ", "  #  ", "     ", "     "});
+        putMc(',', new String[]{" ", " ", " ", " ", " ", "#", "#", "#"});
+        putMc('-', new String[]{"     ", "     ", "     ", "#####", "     ", "     ", "     ", "     "});
+        putMc('.', new String[]{" ", " ", " ", " ", " ", " ", "#", " "});
+        putMc('/', new String[]{"    #", "   # ", "   # ", "  #  ", " #   ", " #   ", "#    ", "     "});
+        putMc('0', new String[]{" ### ", "#  ##", "# # #", "# # #", "##  #", "#   #", " ### ", "     "});
+        putMc('1', new String[]{"  #  ", " ##  ", "  #  ", "  #  ", "  #  ", "  #  ", "#####", "     "});
+        putMc('2', new String[]{" ### ", "#   #", "    #", "  ## ", " #   ", "#    ", "#####", "     "});
+        putMc('3', new String[]{" ### ", "#   #", "    #", "  ## ", "    #", "#   #", " ### ", "     "});
+        putMc('4', new String[]{"   # ", "  ## ", " # # ", "#  # ", "#####", "   # ", "   # ", "     "});
+        putMc('5', new String[]{"#####", "#    ", "#### ", "    #", "    #", "#   #", " ### ", "     "});
+        putMc('6', new String[]{" ### ", "#    ", "#### ", "#   #", "#   #", "#   #", " ### ", "     "});
+        putMc('7', new String[]{"#####", "#   #", "    #", "   # ", "  #  ", "  #  ", "  #  ", "     "});
+        putMc('8', new String[]{" ### ", "#   #", "#   #", " ### ", "#   #", "#   #", " ### ", "     "});
+        putMc('9', new String[]{" ### ", "#   #", "#   #", " ####", "    #", "   # ", " ##  ", "     "});
+        putMc(':', new String[]{" ", " ", "#", " ", " ", "#", " ", " "});
+        putMc(';', new String[]{" ", " ", "#", " ", " ", "#", "#", " "});
+        putMc('<', new String[]{"   #", "  # ", " #  ", "#   ", " #  ", "  # ", "   #", "    "});
+        putMc('=', new String[]{"     ", "     ", "#####", "     ", "#####", "     ", "     ", "     "});
+        putMc('>', new String[]{"#   ", " #  ", "  # ", "   #", "  # ", " #  ", "#   ", "    "});
+        putMc('?', new String[]{" ### ", "#   #", "    #", "  ## ", "  #  ", "     ", "  #  ", "     "});
+        putMc('@', new String[]{" ### ", "#   #", "# ###", "# # #", "# ###", "#    ", " ####", "     "});
+        putMc('A', new String[]{" ### ", "#   #", "#   #", "#####", "#   #", "#   #", "#   #", "     "});
+        putMc('B', new String[]{"#### ", "#   #", "#   #", "#### ", "#   #", "#   #", "#### ", "     "});
+        putMc('C', new String[]{" ### ", "#   #", "#    ", "#    ", "#    ", "#   #", " ### ", "     "});
+        putMc('D', new String[]{"#### ", "#   #", "#   #", "#   #", "#   #", "#   #", "#### ", "     "});
+        putMc('E', new String[]{"#####", "#    ", "#    ", "#### ", "#    ", "#    ", "#####", "     "});
+        putMc('F', new String[]{"#####", "#    ", "#    ", "#### ", "#    ", "#    ", "#    ", "     "});
+        putMc('G', new String[]{" ### ", "#   #", "#    ", "# ###", "#   #", "#   #", " ### ", "     "});
+        putMc('H', new String[]{"#   #", "#   #", "#   #", "#####", "#   #", "#   #", "#   #", "     "});
+        putMc('I', new String[]{"###", " # ", " # ", " # ", " # ", " # ", "###", "   "});
+        putMc('J', new String[]{"  ###", "   # ", "   # ", "   # ", "#  # ", "#  # ", " ##  ", "     "});
+        putMc('K', new String[]{"#   #", "#  # ", "# #  ", "##   ", "# #  ", "#  # ", "#   #", "     "});
+        putMc('L', new String[]{"#    ", "#    ", "#    ", "#    ", "#    ", "#    ", "#####", "     "});
+        putMc('M', new String[]{"#   #", "## ##", "# # #", "#   #", "#   #", "#   #", "#   #", "     "});
+        putMc('N', new String[]{"#   #", "##  #", "# # #", "#  ##", "#   #", "#   #", "#   #", "     "});
+        putMc('O', new String[]{" ### ", "#   #", "#   #", "#   #", "#   #", "#   #", " ### ", "     "});
+        putMc('P', new String[]{"#### ", "#   #", "#   #", "#### ", "#    ", "#    ", "#    ", "     "});
+        putMc('Q', new String[]{" ### ", "#   #", "#   #", "#   #", "# # #", "#  # ", " ## #", "     "});
+        putMc('R', new String[]{"#### ", "#   #", "#   #", "#### ", "# #  ", "#  # ", "#   #", "     "});
+        putMc('S', new String[]{" ### ", "#   #", "#    ", " ### ", "    #", "#   #", " ### ", "     "});
+        putMc('T', new String[]{"#####", "  #  ", "  #  ", "  #  ", "  #  ", "  #  ", "  #  ", "     "});
+        putMc('U', new String[]{"#   #", "#   #", "#   #", "#   #", "#   #", "#   #", " ### ", "     "});
+        putMc('V', new String[]{"#   #", "#   #", "#   #", "#   #", "#   #", " # # ", "  #  ", "     "});
+        putMc('W', new String[]{"#   #", "#   #", "#   #", "#   #", "# # #", "## ##", "#   #", "     "});
+        putMc('X', new String[]{"#   #", "#   #", " # # ", "  #  ", " # # ", "#   #", "#   #", "     "});
+        putMc('Y', new String[]{"#   #", "#   #", " # # ", "  #  ", "  #  ", "  #  ", "  #  ", "     "});
+        putMc('Z', new String[]{"#####", "    #", "   # ", "  #  ", " #   ", "#    ", "#####", "     "});
+        putMc('[', new String[]{"###", "#  ", "#  ", "#  ", "#  ", "#  ", "###", "   "});
+        putMc('\\', new String[]{"#    ", " #   ", " #   ", "  #  ", "   # ", "   # ", "    #", "     "});
+        putMc(']', new String[]{"###", "  #", "  #", "  #", "  #", "  #", "###", "   "});
+        putMc('^', new String[]{"  #  ", " # # ", "#   #", "     ", "     ", "     ", "     ", "     "});
+        putMc('_', new String[]{"     ", "     ", "     ", "     ", "     ", "     ", "     ", "#####"});
+        putMc('`', new String[]{"# ", " #", "  ", "  ", "  ", "  ", "  ", "  "});
+        putMc('a', new String[]{"     ", "     ", " ### ", "    #", " ####", "#   #", " ####", "     "});
+        putMc('b', new String[]{"#    ", "#    ", "#### ", "#   #", "#   #", "#   #", "#### ", "     "});
+        putMc('c', new String[]{"     ", "     ", " ### ", "#   #", "#    ", "#   #", " ### ", "     "});
+        putMc('d', new String[]{"    #", "    #", " ####", "#   #", "#   #", "#   #", " ####", "     "});
+        putMc('e', new String[]{"     ", "     ", " ### ", "#   #", "#####", "#    ", " ### ", "     "});
+        putMc('f', new String[]{"  ##", " #  ", "####", " #  ", " #  ", " #  ", " #  ", "    "});
+        putMc('g', new String[]{"     ", "     ", " ####", "#   #", "#   #", " ####", "    #", " ### "});
+        putMc('h', new String[]{"#    ", "#    ", "#### ", "#   #", "#   #", "#   #", "#   #", "     "});
+        putMc('i', new String[]{"#", " ", "#", "#", "#", "#", "#", " "});
+        putMc('j', new String[]{"   #", "    ", "   #", "   #", "   #", "#  #", " ## ", "    "});
+        putMc('k', new String[]{"#   ", "#   ", "#  #", "# # ", "##  ", "# # ", "#  #", "    "});
+        putMc('l', new String[]{"##", " #", " #", " #", " #", " #", " #", "  "});
+        putMc('m', new String[]{"     ", "     ", "## # ", "# # #", "# # #", "# # #", "#   #", "     "});
+        putMc('n', new String[]{"     ", "     ", "#### ", "#   #", "#   #", "#   #", "#   #", "     "});
+        putMc('o', new String[]{"     ", "     ", " ### ", "#   #", "#   #", "#   #", " ### ", "     "});
+        putMc('p', new String[]{"     ", "     ", "#### ", "#   #", "#   #", "#### ", "#    ", "#    "});
+        putMc('q', new String[]{"     ", "     ", " ####", "#   #", "#   #", " ####", "    #", "    #"});
+        putMc('r', new String[]{"     ", "     ", "# ## ", "##  #", "#    ", "#    ", "#    ", "     "});
+        putMc('s', new String[]{"     ", "     ", " ####", "#    ", " ### ", "    #", "#### ", "     "});
+        putMc('t', new String[]{" #  ", " #  ", "####", " #  ", " #  ", " #  ", "  ##", "    "});
+        putMc('u', new String[]{"     ", "     ", "#   #", "#   #", "#   #", "#   #", " ####", "     "});
+        putMc('v', new String[]{"     ", "     ", "#   #", "#   #", "#   #", " # # ", "  #  ", "     "});
+        putMc('w', new String[]{"     ", "     ", "#   #", "#   #", "# # #", "# # #", " # # ", "     "});
+        putMc('x', new String[]{"     ", "     ", "#   #", " # # ", "  #  ", " # # ", "#   #", "     "});
+        putMc('y', new String[]{"     ", "     ", "#   #", "#   #", "#   #", " ####", "    #", " ### "});
+        putMc('z', new String[]{"     ", "     ", "#####", "   # ", "  #  ", " #   ", "#####", "     "});
+        putMc('{', new String[]{"  ##", " #  ", " #  ", "#   ", " #  ", " #  ", "  ##", "    "});
+        putMc('|', new String[]{"#", "#", "#", "#", "#", "#", "#", " "});
+        putMc('}', new String[]{"##  ", "  # ", "  # ", "   #", "  # ", "  # ", "##  ", "    "});
+        putMc('~', new String[]{"     ", "     ", " #  #", "# ## ", "     ", "     ", "     ", "     "});
+    }
+
+    private static void putMc(char c, String[] rows) {
+        MC_ASCII.put((int) c, rows);
+    }
+
+    private static final Map<Integer, UnifontGlyph> UNIFONT = new HashMap<>();
+    private static boolean unifontLoaded = false;
+
     private static final Map<String, BufferedImage> EMOJI_CACHE = new ConcurrentHashMap<>();
     private static final BufferedImage MISSING_EMOJI = new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB);
-
-    private static Font baseMonocraft;
-    private static Font baseUnifont;
-    private static Font baseUnifontUpper;
-    private static Font baseFallback;
-    private static boolean fontsLoaded = false;
 
     private MinecraftTagRenderer() {
     }
 
-    private static synchronized void ensureFontsLoaded() {
-        if (fontsLoaded) return;
-        fontsLoaded = true;
-        baseMonocraft = loadFont("/fonts/Monocraft.ttf");
-        baseUnifont = loadFont("/fonts/unifont.otf");
-        baseUnifontUpper = loadFont("/fonts/unifont_upper.otf");
-        baseFallback = new Font(Font.SANS_SERIF, Font.PLAIN, 24);
+    private static synchronized void ensureUnifontLoaded() {
+        if (unifontLoaded) return;
+        unifontLoaded = true;
+        loadUnifontHex("/fonts/unifont.hex.gz");
+        loadUnifontHex("/fonts/unifont_upper.hex.gz");
     }
 
-    private static Font loadFont(String resourcePath) {
-        try (InputStream is = MinecraftTagRenderer.class.getResourceAsStream(resourcePath)) {
-            if (is != null) {
-                return Font.createFont(Font.TRUETYPE_FONT, is);
+    private static void loadUnifontHex(String resourcePath) {
+        try (InputStream raw = MinecraftTagRenderer.class.getResourceAsStream(resourcePath)) {
+            if (raw == null) return;
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(new GZIPInputStream(raw), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    int colon = line.indexOf(':');
+                    if (colon <= 0) continue;
+                    int cp = Integer.parseInt(line.substring(0, colon), 16);
+                    String hex = line.substring(colon + 1).trim();
+                    if (hex.length() == 32 || hex.length() == 64) {
+                        UNIFONT.put(cp, parseUnifontGlyph(hex));
+                    }
+                }
             }
         } catch (Exception ex) {
             ex.printStackTrace();
         }
-        return null;
     }
 
-    /**
-     * Returns true if the message contains Minecraft hex codes (&#rrggbb, &x&r&r&g&g&b&b),
-     * multiple #rrggbb hex codes, or at least two legacy &/§ formatting codes.
-     */
+    private static UnifontGlyph parseUnifontGlyph(String hex) {
+        boolean wide = hex.length() == 64;
+        int rawWidth = wide ? 16 : 8;
+        int[] rows = new int[16];
+        int minX = rawWidth;
+        int maxX = -1;
+
+        for (int y = 0; y < 16; y++) {
+            int rowBits = wide
+                    ? Integer.parseInt(hex.substring(y * 4, y * 4 + 4), 16)
+                    : Integer.parseInt(hex.substring(y * 2, y * 2 + 2), 16);
+            rows[y] = rowBits;
+            if (rowBits != 0) {
+                for (int x = 0; x < rawWidth; x++) {
+                    if (((rowBits >> (rawWidth - 1 - x)) & 1) != 0) {
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                    }
+                }
+            }
+        }
+        if (maxX < minX) {
+            minX = 0;
+            maxX = 3;
+        }
+        return new UnifontGlyph(rows, rawWidth, minX, maxX);
+    }
+
     public static boolean containsMinecraftFormatting(String text) {
         if (text == null || text.trim().isEmpty()) return false;
         if (HEX_CODE_PATTERN.matcher(text).find()) return true;
@@ -106,10 +246,6 @@ public final class MinecraftTagRenderer {
         return false;
     }
 
-    /**
-     * Extracts formatted tag strings from a multi-line message, ignoring plain prose lines.
-     * Consecutive formatted lines without blank lines in between are joined so wrapped Birdflop tags render as one tag.
-     */
     public static List<String> extractTagBlocks(String message) {
         List<String> blocks = new ArrayList<>();
         if (message == null) return blocks;
@@ -119,7 +255,6 @@ public final class MinecraftTagRenderer {
 
         for (String rawLine : lines) {
             String trimmed = rawLine.trim();
-            // Strip surrounding backticks if player wrapped the tag in Discord code formatting
             if (trimmed.startsWith("```") || trimmed.equals("`")) {
                 continue;
             }
@@ -136,11 +271,8 @@ public final class MinecraftTagRenderer {
             }
 
             if (containsMinecraftFormatting(trimmed)) {
-                if (current.length() > 0) {
-                    // Add a space between wrapped lines unless previous line already ends with whitespace
-                    if (!Character.isWhitespace(current.charAt(current.length() - 1))) {
-                        current.append(' ');
-                    }
+                if (current.length() > 0 && !Character.isWhitespace(current.charAt(current.length() - 1))) {
+                    current.append(' ');
                 }
                 current.append(trimmed);
             } else {
@@ -157,7 +289,7 @@ public final class MinecraftTagRenderer {
     }
 
     public static byte[] renderTagPreview(String rawTag, String playerName) throws Exception {
-        ensureFontsLoaded();
+        ensureUnifontLoaded();
         if (playerName == null || playerName.trim().isEmpty()) {
             playerName = "Player";
         }
@@ -167,74 +299,52 @@ public final class MinecraftTagRenderer {
         }
 
         List<StyledToken> tagTokens = tokenize(rawTag);
-        String chatLine = rawTag + "&r &f" + cleanName + "&7: &fHey! How does my tag look?";
+        String chatLine = "&f" + cleanName + " " + rawTag + "&r&7: &fHey! How does my tag look?";
         List<StyledToken> chatTokens = tokenize(chatLine);
 
-        float bigSize = 36f;
-        float chatSize = 22f;
-        int paddingX = 28;
-        int paddingY = 22;
-        int gapBetweenRows = 22;
+        // Minecraft pixel unit scale:
+        // Big preview: 1 MC pixel = 4px (32px tall glyphs)
+        // Chat preview: 1 MC pixel = 3px (24px tall glyphs — matches Minecraft GUI Scale 3)
+        int bigUnit = 4;
+        int chatUnit = 3;
 
-        // Measure pass
-        BufferedImage tmp = new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB);
-        Graphics2D mg = tmp.createGraphics();
-        int bigWidth = measureTokens(mg, tagTokens, bigSize);
-        int chatWidth = measureTokens(mg, chatTokens, chatSize);
-        mg.dispose();
+        int bigWidth = measureTokens(tagTokens, bigUnit);
+        int chatWidth = measureTokens(chatTokens, chatUnit);
 
-        int contentWidth = Math.max(bigWidth, chatWidth);
-        int imgWidth = Math.max(460, Math.min(1400, contentWidth + paddingX * 2 + 28));
-        int bigBoxH = 64;
-        int chatBoxH = 44;
-        int labelH = 18;
-        int imgHeight = paddingY * 2 + labelH + bigBoxH + gapBetweenRows + labelH + chatBoxH;
+        int padX = 24;
+        int padY = 18;
+        int gap = 16;
 
-        BufferedImage image = new BufferedImage(imgWidth, imgHeight, BufferedImage.TYPE_INT_ARGB);
+        int contentW = Math.max(bigWidth, chatWidth);
+        int imgW = Math.max(460, Math.min(1500, contentW + padX * 2 + 24));
+
+        int bigBarH = 14 * bigUnit;   // 56px
+        int chatBarH = 13 * chatUnit; // 39px
+        int imgH = padY * 2 + bigBarH + gap + chatBarH;
+
+        BufferedImage image = new BufferedImage(imgW, imgH, BufferedImage.TYPE_INT_ARGB);
         Graphics2D g = image.createGraphics();
-        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-        g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
         g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
 
-        // Background (dark Discord/Minecraft slate)
-        g.setColor(new Color(0x1E1F22));
-        g.fillRoundRect(0, 0, imgWidth, imgHeight, 16, 16);
+        // Authentic Minecraft in-game translucent chat backdrop (medium-dark stone/sky gray so dark tags match in-game brightness!)
+        g.setColor(new Color(0x52555B));
+        g.fillRect(0, 0, imgW, imgH);
 
-        // Subtle outer border
-        g.setColor(new Color(0x313338));
-        g.drawRoundRect(0, 0, imgWidth - 1, imgHeight - 1, 16, 16);
+        // Subtle Minecraft chat box background (55% black over the backdrop, matching vanilla Minecraft chat opacity)
+        int barX = padX - 10;
+        int barW = imgW - barX * 2;
 
-        Font labelFont = (baseMonocraft != null ? baseMonocraft : baseFallback).deriveFont(Font.PLAIN, 12f);
+        // Top bar: Big Tag Preview
+        int y1 = padY;
+        g.setColor(new Color(0, 0, 0, 145));
+        g.fillRect(barX, y1, barW, bigBarH);
+        drawTokens(g, tagTokens, padX, y1 + 3 * bigUnit, bigUnit);
 
-        // Section 1: Tag Preview
-        int y = paddingY;
-        g.setFont(labelFont);
-        g.setColor(new Color(0x949BA4));
-        g.drawString("TAG PREVIEW", paddingX, y + 12);
-        y += labelH;
-
-        // Minecraft chat box for big tag
-        g.setColor(new Color(0x0F1012));
-        g.fillRoundRect(paddingX - 10, y, imgWidth - (paddingX - 10) * 2, bigBoxH, 10, 10);
-        g.setColor(new Color(0x2B2D31));
-        g.drawRoundRect(paddingX - 10, y, imgWidth - (paddingX - 10) * 2 - 1, bigBoxH - 1, 10, 10);
-
-        drawTokens(g, tagTokens, paddingX + 4, y + 44, bigSize);
-        y += bigBoxH + gapBetweenRows;
-
-        // Section 2: In-Game Chat Preview
-        g.setFont(labelFont);
-        g.setColor(new Color(0x949BA4));
-        g.drawString("IN-GAME CHAT PREVIEW", paddingX, y + 12);
-        y += labelH;
-
-        // Translucent-look dark Minecraft chat bar
-        g.setColor(new Color(0x0B0C0E));
-        g.fillRoundRect(paddingX - 10, y, imgWidth - (paddingX - 10) * 2, chatBoxH, 8, 8);
-        g.setColor(new Color(0x232529));
-        g.drawRoundRect(paddingX - 10, y, imgWidth - (paddingX - 10) * 2 - 1, chatBoxH - 1, 8, 8);
-
-        drawTokens(g, chatTokens, paddingX + 4, y + 30, chatSize);
+        // Bottom bar: In-Game Minecraft Chat Preview
+        int y2 = y1 + bigBarH + gap;
+        g.setColor(new Color(0, 0, 0, 145));
+        g.fillRect(barX, y2, barW, chatBarH);
+        drawTokens(g, chatTokens, padX, y2 + 2 * chatUnit + (chatUnit / 2), chatUnit);
 
         g.dispose();
 
@@ -243,54 +353,36 @@ public final class MinecraftTagRenderer {
         return baos.toByteArray();
     }
 
-    private static int measureTokens(Graphics2D g, List<StyledToken> tokens, float fontSize) {
+    private static int measureTokens(List<StyledToken> tokens, int unit) {
         int x = 0;
-        int emojiSize = Math.round(fontSize * 0.95f);
-        int boldOffset = Math.max(1, Math.round(fontSize / 16f));
-
         for (StyledToken token : tokens) {
             if (token.emojiCode != null) {
-                x += emojiSize + 2;
+                x += 9 * unit;
                 continue;
             }
-            Font font = pickFont(token.codePoint, fontSize);
-            FontMetrics fm = g.getFontMetrics(font);
-            String s = new String(Character.toChars(token.codePoint));
-            int adv = fm.stringWidth(s);
-            if (adv <= 0) adv = Math.round(fontSize * 0.5f);
-            x += adv + (token.bold ? boldOffset : 0);
+            String[] mc = MC_ASCII.get(token.codePoint);
+            if (mc != null) {
+                int w = mc[0].length();
+                x += (w + 1 + (token.bold ? 1 : 0)) * unit;
+                continue;
+            }
+            UnifontGlyph ug = UNIFONT.get(token.codePoint);
+            if (ug != null) {
+                // Unifont is 16px tall vs Minecraft's 8px tall, so 1 Unifont px = 0.5 MC px
+                int glyphMcPx = Math.max(2, (ug.maxX - ug.minX + 2) / 2);
+                int boldPx = token.bold ? Math.max(1, (int) Math.ceil(unit / 2.0)) : 0;
+                x += (glyphMcPx + 1) * unit + boldPx;
+                continue;
+            }
+            x += 5 * unit;
         }
         return x;
     }
 
-    private static void drawTokens(Graphics2D g, List<StyledToken> tokens, int startX, int baselineY, float fontSize) {
+    private static void drawTokens(Graphics2D g, List<StyledToken> tokens, int startX, int topY, int unit) {
         int x = startX;
-        int shadowOffset = Math.max(1, Math.round(fontSize / 14f));
-        int boldOffset = Math.max(1, Math.round(fontSize / 16f));
-        int emojiSize = Math.round(fontSize * 0.95f);
 
         for (StyledToken token : tokens) {
-            if (token.emojiCode != null) {
-                BufferedImage emojiImg = fetchTwemoji(token.emojiCode);
-                if (emojiImg != null && emojiImg != MISSING_EMOJI) {
-                    int drawY = baselineY - Math.round(emojiSize * 0.82f);
-                    g.drawImage(emojiImg, x, drawY, emojiSize, emojiSize, null);
-                    x += emojiSize + 2;
-                    continue;
-                }
-                // Fall back to glyph rendering if Twemoji fetch fails
-            }
-
-            Font font = pickFont(token.codePoint, fontSize);
-            if (token.italic) {
-                font = font.deriveFont(AffineTransform.getShearInstance(-0.22, 0));
-            }
-            g.setFont(font);
-            FontMetrics fm = g.getFontMetrics(font);
-            String ch = new String(Character.toChars(token.codePoint));
-            int adv = fm.stringWidth(ch);
-            if (adv <= 0) adv = Math.round(fontSize * 0.5f);
-
             Color fg = token.color;
             Color shadow = new Color(
                     (fg.getRed() & 0xFC) >> 2,
@@ -298,59 +390,94 @@ public final class MinecraftTagRenderer {
                     (fg.getBlue() & 0xFC) >> 2
             );
 
-            // Drop shadow
-            g.setColor(shadow);
-            g.drawString(ch, x + shadowOffset, baselineY + shadowOffset);
-            if (token.bold) {
-                g.drawString(ch, x + boldOffset + shadowOffset, baselineY + shadowOffset);
+            if (token.emojiCode != null) {
+                BufferedImage emojiImg = fetchTwemoji(token.emojiCode);
+                if (emojiImg != null && emojiImg != MISSING_EMOJI) {
+                    int size = 8 * unit;
+                    g.drawImage(emojiImg, x, topY, size, size, null);
+                    x += 9 * unit;
+                    continue;
+                }
             }
 
-            // Foreground
-            g.setColor(fg);
-            g.drawString(ch, x, baselineY);
-            if (token.bold) {
-                g.drawString(ch, x + boldOffset, baselineY);
+            int advance;
+            String[] mc = MC_ASCII.get(token.codePoint);
+            if (mc != null) {
+                drawMcGlyph(g, mc, x + unit, topY + unit, unit, shadow, token.bold, token.italic);
+                drawMcGlyph(g, mc, x, topY, unit, fg, token.bold, token.italic);
+                advance = (mc[0].length() + 1 + (token.bold ? 1 : 0)) * unit;
+            } else {
+                UnifontGlyph ug = UNIFONT.get(token.codePoint);
+                if (ug != null) {
+                    drawUnifontGlyph(g, ug, x + unit, topY + unit, unit, shadow, token.bold, token.italic);
+                    drawUnifontGlyph(g, ug, x, topY, unit, fg, token.bold, token.italic);
+                    int glyphMcPx = Math.max(2, (ug.maxX - ug.minX + 2) / 2);
+                    int boldPx = token.bold ? Math.max(1, (int) Math.ceil(unit / 2.0)) : 0;
+                    advance = (glyphMcPx + 1) * unit + boldPx;
+                } else {
+                    advance = 5 * unit;
+                }
             }
-
-            int totalAdv = adv + (token.bold ? boldOffset : 0);
-            int lineThick = Math.max(2, Math.round(fontSize / 14f));
 
             if (token.underline) {
-                int uy = baselineY + Math.max(3, Math.round(fontSize * 0.12f));
+                int uy = topY + 8 * unit;
                 g.setColor(shadow);
-                g.fillRect(x + shadowOffset, uy + shadowOffset, totalAdv, lineThick);
+                g.fillRect(x + unit, uy + unit, advance, unit);
                 g.setColor(fg);
-                g.fillRect(x, uy, totalAdv, lineThick);
+                g.fillRect(x, uy, advance, unit);
             }
             if (token.strikethrough) {
-                int sy = baselineY - Math.round(fontSize * 0.30f);
+                int sy = topY + 3 * unit;
                 g.setColor(shadow);
-                g.fillRect(x + shadowOffset, sy + shadowOffset, totalAdv, lineThick);
+                g.fillRect(x + unit, sy + unit, advance, unit);
                 g.setColor(fg);
-                g.fillRect(x, sy, totalAdv, lineThick);
+                g.fillRect(x, sy, advance, unit);
             }
 
-            x += totalAdv;
+            x += advance;
         }
     }
 
-    private static Font pickFont(int codePoint, float size) {
-        if (codePoint < 128 && baseMonocraft != null && baseMonocraft.canDisplay(codePoint)) {
-            return baseMonocraft.deriveFont(Font.PLAIN, size);
+    private static void drawMcGlyph(Graphics2D g, String[] rows, int x, int y, int unit, Color color, boolean bold, boolean italic) {
+        g.setColor(color);
+        for (int row = 0; row < rows.length; row++) {
+            String line = rows[row];
+            int italicShift = italic ? ((7 - row) / 3) * (unit / 2) : 0;
+            for (int col = 0; col < line.length(); col++) {
+                if (line.charAt(col) == '#') {
+                    int px = x + col * unit + italicShift;
+                    int py = y + row * unit;
+                    g.fillRect(px, py, unit, unit);
+                    if (bold) {
+                        g.fillRect(px + unit, py, unit, unit);
+                    }
+                }
+            }
         }
-        if (baseMonocraft != null && baseMonocraft.canDisplay(codePoint)) {
-            return baseMonocraft.deriveFont(Font.PLAIN, size);
+    }
+
+    private static void drawUnifontGlyph(Graphics2D g, UnifontGlyph ug, int x, int y, int unit, Color color, boolean bold, boolean italic) {
+        g.setColor(color);
+        // Unifont is 16px tall; render into Minecraft's 8*unit height -> each unifont px = unit/2.0
+        double sub = unit / 2.0;
+        int cellW = Math.max(1, (int) Math.ceil(sub));
+        int cellH = Math.max(1, (int) Math.ceil(sub));
+
+        for (int row = 0; row < 16; row++) {
+            int bits = ug.rows[row];
+            if (bits == 0) continue;
+            int italicShift = italic ? (int) Math.round(((15 - row) / 6.0) * sub) : 0;
+            for (int col = ug.minX; col <= ug.maxX; col++) {
+                if (((bits >> (ug.rawWidth - 1 - col)) & 1) != 0) {
+                    int px = x + (int) Math.round((col - ug.minX) * sub) + italicShift;
+                    int py = y + (int) Math.round(row * sub);
+                    g.fillRect(px, py, cellW, cellH);
+                    if (bold) {
+                        g.fillRect(px + cellW, py, cellW, cellH);
+                    }
+                }
+            }
         }
-        if (codePoint <= 0xFFFF && baseUnifont != null && baseUnifont.canDisplay(codePoint)) {
-            return baseUnifont.deriveFont(Font.PLAIN, size * 1.08f);
-        }
-        if (codePoint > 0xFFFF && baseUnifontUpper != null && baseUnifontUpper.canDisplay(codePoint)) {
-            return baseUnifontUpper.deriveFont(Font.PLAIN, size * 1.08f);
-        }
-        if (baseUnifont != null && baseUnifont.canDisplay(codePoint)) {
-            return baseUnifont.deriveFont(Font.PLAIN, size * 1.08f);
-        }
-        return baseFallback.deriveFont(Font.PLAIN, size);
     }
 
     private static List<StyledToken> tokenize(String input) {
@@ -450,7 +577,6 @@ public final class MinecraftTagRenderer {
             int cp = input.codePointAt(i);
             int charCount = Character.charCount(cp);
 
-            // Check if this starts a color emoji sequence (Twemoji)
             if (isColorEmojiStart(cp)) {
                 List<Integer> seq = new ArrayList<>();
                 seq.add(cp);
@@ -487,7 +613,6 @@ public final class MinecraftTagRenderer {
                 continue;
             }
 
-            // Skip lone variation selectors
             if (cp == 0xFE0F || cp == 0xFE0E) {
                 i += charCount;
                 continue;
@@ -500,15 +625,12 @@ public final class MinecraftTagRenderer {
     }
 
     private static boolean isColorEmojiStart(int cp) {
-        // Supplemental pictographs, emoticons, transport, flags, dingbats/misc emoji
         return (cp >= 0x1F300 && cp <= 0x1FAFF)
                 || (cp >= 0x2600 && cp <= 0x26FF && isCommonEmojiSymbol(cp))
                 || (cp >= 0x2700 && cp <= 0x27BF && isCommonEmojiSymbol(cp));
     }
 
     private static boolean isCommonEmojiSymbol(int cp) {
-        // Keep geometric/text symbols like ✦ ❆ ⟡ ⊕ rendered in tinted Unifont,
-        // and send pictorial emojis like ⚔ ❤ ✨ ⭐ ⚡ ☀ ☁ ❄ ☠ ⚜ to Twemoji
         switch (cp) {
             case 0x2600: case 0x2601: case 0x2603: case 0x2604: case 0x2614: case 0x2615:
             case 0x2620: case 0x2622: case 0x2623: case 0x262E: case 0x262F: case 0x2638:
@@ -564,6 +686,20 @@ public final class MinecraftTagRenderer {
 
     private static boolean isHexChar(char c) {
         return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+    }
+
+    private static final class UnifontGlyph {
+        final int[] rows;
+        final int rawWidth;
+        final int minX;
+        final int maxX;
+
+        UnifontGlyph(int[] rows, int rawWidth, int minX, int maxX) {
+            this.rows = rows;
+            this.rawWidth = rawWidth;
+            this.minX = minX;
+            this.maxX = maxX;
+        }
     }
 
     private static final class StyledToken {
