@@ -299,7 +299,7 @@ public final class MinecraftTagRenderer {
         }
 
         List<StyledToken> tagTokens = tokenize(rawTag);
-        String chatLine = "&f" + cleanName + " " + rawTag + "&r&7: &fHey! How does my tag look?";
+        String chatLine = "&f" + cleanName + " " + rawTag;
         List<StyledToken> chatTokens = tokenize(chatLine);
 
         // Minecraft pixel unit scale:
