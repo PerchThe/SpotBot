@@ -60,7 +60,7 @@ public class TagPreviewEvent extends SpotEvent {
                     byte[] png = MinecraftTagRenderer.renderTagPreview(tag, ign);
                     EmbedBuilder embed = new EmbedBuilder()
                             .setTitle("Minecraft Tag Preview")
-                            .setDescription("Here's how your tag will look in Minecraft! Let us know if you'd like any changes.")
+                            .setDescription("Here's how your tag will look in Minecraft! This is your last chance to tweak anything, changes afterhand are not done!")
                             .setColor(new Color(0x7DB597))
                             .setImage("attachment://tag-preview.png");
 

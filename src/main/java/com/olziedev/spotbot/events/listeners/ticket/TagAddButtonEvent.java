@@ -88,8 +88,7 @@ public class TagAddButtonEvent extends SpotEvent {
                         : "Custom Tag Added!";
                 String body = result.wasUpdate
                         ? "Your custom tag has been updated on the server! Re-open **/tags** in-game to see the changes."
-                        : "Your custom tag is now live on the server! You can equip it in-game using **/tags**.\n\n"
-                                + "*Want to tweak anything? Just send an updated version here and we can adjust it for you!*";
+                        : "Your custom tag is now live on the server! You can equip it in-game using **/tags**.";
 
                 EmbedBuilder done = new EmbedBuilder()
                         .setTitle(title)

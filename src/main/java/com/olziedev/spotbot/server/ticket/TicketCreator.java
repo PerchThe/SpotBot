@@ -164,7 +164,7 @@ public class TicketCreator {
                                         byte[] png = MinecraftTagRenderer.renderTagPreview(tagToRender, ignForRender);
                                         EmbedBuilder preview = new EmbedBuilder()
                                                 .setTitle("Minecraft Tag Preview")
-                                                .setDescription("Here's how your tag will look in Minecraft! Let us know if you'd like any changes.")
+                                                .setDescription("Here's how your tag will look in Minecraft! This is your last chance to tweak anything, changes afterhand are not done!")
                                                 .setColor(new java.awt.Color(0x7DB597))
                                                 .setImage("attachment://tag-preview.png");
                                         MessageAction previewAction = channel.sendMessageEmbeds(preview.build())
