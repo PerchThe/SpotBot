@@ -168,7 +168,8 @@ public class TicketCreator {
                                         if (channel.getName().toLowerCase().startsWith("customtag-") && PterodactylTagService.isConfigured()) {
                                             String pendingId = PterodactylTagService.registerPending(tagToRender, ignForRender, channel.getIdLong());
                                             previewAction = previewAction.setActionRows(ActionRow.of(
-                                                    Button.success(PterodactylTagService.BUTTON_PREFIX + pendingId, "Add Tag to Server (" + ignForRender + ")")
+                                                    Button.success(PterodactylTagService.BUTTON_PREFIX + pendingId, "Add Tag to Server (" + ignForRender + ")"),
+                                                    Button.secondary(PterodactylTagService.BUTTON_SET_IGN_PREFIX + pendingId, "Set IGN")
                                             ));
                                         }
                                         previewAction.queue();

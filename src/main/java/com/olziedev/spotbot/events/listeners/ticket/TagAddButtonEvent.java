@@ -10,7 +10,9 @@ import net.dv8tion.jda.api.JDA;
 import net.dv8tion.jda.api.Permission;
 import net.dv8tion.jda.api.entities.ISnowflake;
 import net.dv8tion.jda.api.entities.Member;
+import net.dv8tion.jda.api.entities.TextChannel;
 import net.dv8tion.jda.api.events.interaction.ButtonClickEvent;
+import net.dv8tion.jda.api.events.message.guild.GuildMessageReceivedEvent;
 import net.dv8tion.jda.api.interactions.components.ActionRow;
 import net.dv8tion.jda.api.interactions.components.Button;
 import org.jetbrains.annotations.NotNull;
@@ -19,6 +21,7 @@ import java.awt.Color;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 public class TagAddButtonEvent extends SpotEvent {
 
@@ -29,11 +32,13 @@ public class TagAddButtonEvent extends SpotEvent {
     @Override
     public void onButtonClick(@NotNull ButtonClickEvent event) {
         String componentId = event.getComponentId();
-        if (!componentId.startsWith(PterodactylTagService.BUTTON_PREFIX)) return;
+        boolean isAdd = componentId.startsWith(PterodactylTagService.BUTTON_PREFIX);
+        boolean isSetIgn = componentId.startsWith(PterodactylTagService.BUTTON_SET_IGN_PREFIX);
+        if (!isAdd && !isSetIgn) return;
 
         Member member = event.getMember();
         if (member == null || !isStaff(member)) {
-            event.reply("Only staff members can add tags to the server.").setEphemeral(true).queue();
+            event.reply("Only staff members can manage server tags.").setEphemeral(true).queue();
             return;
         }
 
@@ -42,39 +47,92 @@ public class TagAddButtonEvent extends SpotEvent {
             return;
         }
 
-        String pendingId = componentId.substring(PterodactylTagService.BUTTON_PREFIX.length());
+        String pendingId = isAdd
+                ? componentId.substring(PterodactylTagService.BUTTON_PREFIX.length())
+                : componentId.substring(PterodactylTagService.BUTTON_SET_IGN_PREFIX.length());
+
         PterodactylTagService.PendingTag pending = PterodactylTagService.getPending(pendingId);
         if (pending == null) {
             event.reply("This tag preview has expired — re-post the tag in this channel to generate a fresh button.").setEphemeral(true).queue();
             return;
         }
 
+        if (isSetIgn) {
+            handleSetIgn(event, member, pendingId, pending);
+            return;
+        }
+
         event.deferReply(false).queue(hook -> SpotBot.getExecutor().submit(() -> {
             try {
-                PterodactylTagService.AddResult result = PterodactylTagService.addCustomTag(pending.ign, pending.rawTag);
+                PterodactylTagService.AddResult result = PterodactylTagService.upsertCustomTag(
+                        pending.channelId, pending.ign, pending.rawTag
+                );
                 PterodactylTagService.removePending(pendingId);
 
-                // Disable button on the preview message so it isn't clicked twice
+                String doneLabel = result.wasUpdate
+                        ? "Updated (" + result.ign + " • " + result.displayKey + ")"
+                        : "Added (" + result.ign + " • " + result.displayKey + ")";
+
                 event.getMessage()
-                        .editMessageComponents(ActionRow.of(Button.success(componentId, "Added to Server").asDisabled()))
+                        .editMessageComponents(ActionRow.of(Button.success(componentId, doneLabel).asDisabled()))
                         .queue(null, err -> {});
 
+                String title = result.wasUpdate
+                        ? "Custom Tag Updated on Server!"
+                        : "Custom Tag Added to Server!";
+
                 EmbedBuilder done = new EmbedBuilder()
-                        .setTitle("Custom Tag Added to Server!")
+                        .setTitle(title)
                         .setDescription(
                                 "**Player:** `" + result.ign + "`\n"
                                         + "**Permission:** `" + result.permission + "`\n"
-                                        + "**Entry:** `custom.yml` -> `" + result.displayKey + "`\n"
-                                        + "**Added by:** " + member.getAsMention() + "\n\n"
-                                        + "PerchTags has been reloaded — they can equip it with `/tags`!"
+                                        + "**Slot:** `custom.yml` → `" + result.displayKey + "`\n"
+                                        + "**By:** " + member.getAsMention() + "\n\n"
+                                        + "PerchTags has been reloaded — they can equip it with `/tags`!\n"
+                                        + "*If they post a revised tag in this ticket, clicking Update will edit only `" + result.displayKey + "`.*"
                         )
                         .setColor(new Color(0x48AB76));
                 hook.sendMessageEmbeds(done.build()).queue();
             } catch (Exception ex) {
                 ex.printStackTrace();
-                hook.sendMessage("Failed to add tag to server: `" + ex.getMessage() + "`").queue();
+                hook.sendMessage("Failed to update tag on server: `" + ex.getMessage() + "`").queue();
             }
         }));
+    }
+
+    private void handleSetIgn(ButtonClickEvent event, Member staff, String pendingId, PterodactylTagService.PendingTag pending) {
+        TextChannel channel = event.getTextChannel();
+        event.reply("Reply with the player's **Minecraft IGN** within 60 seconds (or type `cancel`).").setEphemeral(true).queue();
+
+        SpotBot.getEventWaiter().waitEvent(
+                GuildMessageReceivedEvent.class,
+                e -> e.getChannel().getIdLong() == channel.getIdLong()
+                        && e.getAuthor().getIdLong() == staff.getIdLong(),
+                msgEvent -> {
+                    String input = msgEvent.getMessage().getContentRaw().trim();
+                    msgEvent.getMessage().delete().queue(null, err -> {});
+                    if (input.equalsIgnoreCase("cancel")) return;
+
+                    String newIgn = PterodactylTagService.sanitizeIgn(input);
+                    if (newIgn.isEmpty()) {
+                        channel.sendMessage("Invalid IGN. Click **Set IGN** again to retry.").queue();
+                        return;
+                    }
+                    PterodactylTagService.updatePendingIgn(pendingId, newIgn);
+                    PterodactylTagService.TicketTagBinding binding = PterodactylTagService.getTicketTagBinding(pending.channelId);
+
+                    Button mainBtn = (binding != null && binding.ign.equalsIgnoreCase(newIgn))
+                            ? Button.primary(PterodactylTagService.BUTTON_PREFIX + pendingId,
+                                    "Update Tag (" + newIgn + " • " + binding.displayKey + ")")
+                            : Button.success(PterodactylTagService.BUTTON_PREFIX + pendingId,
+                                    "Add Tag to Server (" + newIgn + ")");
+                    Button ignBtn = Button.secondary(PterodactylTagService.BUTTON_SET_IGN_PREFIX + pendingId, "Set IGN");
+
+                    event.getMessage().editMessageComponents(ActionRow.of(mainBtn, ignBtn)).queue(null, err -> {});
+                },
+                60, TimeUnit.SECONDS,
+                () -> {}
+        );
     }
 
     private boolean isStaff(Member member) {

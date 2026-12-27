@@ -1,6 +1,7 @@
 package com.olziedev.spotbot.utils;
 
 import com.google.gson.JsonObject;
+import com.olziedev.spotbot.SpotBot;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -9,6 +10,9 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -18,12 +22,15 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Handles adding custom tags directly to PerchTags/categories/custom.yml on the Minecraft server
- * via the Bloom.host (Pterodactyl) Client API, granting the LuckPerms permission, and reloading PerchTags.
+ * Handles adding and updating custom tags directly in PerchTags/categories/custom.yml on the Minecraft server
+ * via the Bloom.host (Pterodactyl) Client API, granting LuckPerms permissions, and reloading PerchTags.
+ * Tracks which specific display key (display, display1, display2, ...) belongs to each ticket channel in SQLite
+ * so players with multiple custom tags only edit the tag belonging to the current ticket.
  */
 public final class PterodactylTagService {
 
     public static final String BUTTON_PREFIX = "spotbot_add_tag:";
+    public static final String BUTTON_SET_IGN_PREFIX = "spotbot_set_tag_ign:";
     private static final String CUSTOM_TAGS_PATH = "/plugins/PerchTags/categories/custom.yml";
     private static final Map<String, PendingTag> PENDING = new ConcurrentHashMap<>();
 
@@ -38,7 +45,6 @@ public final class PterodactylTagService {
     }
 
     public static String registerPending(String rawTag, String ign, long channelId) {
-        // Evict stale entries older than 24h to keep memory bounded
         long cutoff = System.currentTimeMillis() - 86_400_000L;
         PENDING.entrySet().removeIf(e -> e.getValue().createdAt < cutoff);
 
@@ -51,11 +57,54 @@ public final class PterodactylTagService {
         return PENDING.get(id);
     }
 
+    public static void updatePendingIgn(String id, String newIgn) {
+        PendingTag old = PENDING.get(id);
+        if (old != null) {
+            PENDING.put(id, new PendingTag(old.rawTag, sanitizeIgn(newIgn), old.channelId, old.createdAt));
+        }
+    }
+
     public static void removePending(String id) {
         PENDING.remove(id);
     }
 
-    public static AddResult addCustomTag(String ign, String rawTag) throws Exception {
+    public static TicketTagBinding getTicketTagBinding(long channelId) {
+        try {
+            Connection con = SpotBot.getDatabaseManager().getConnection();
+            try (PreparedStatement ps = con.prepareStatement("SELECT ign, display_key FROM spot_ticket_tags WHERE channel_id = ?")) {
+                ps.setLong(1, channelId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        return new TicketTagBinding(channelId, rs.getString("ign"), rs.getString("display_key"));
+                    }
+                }
+            }
+        } catch (Exception ex) {
+            ex.printStackTrace();
+        }
+        return null;
+    }
+
+    public static void saveTicketTagBinding(long channelId, String ign, String displayKey) {
+        try {
+            Connection con = SpotBot.getDatabaseManager().getConnection();
+            try (PreparedStatement ps = con.prepareStatement(
+                    "INSERT INTO spot_ticket_tags(channel_id, ign, display_key) VALUES(?, ?, ?) " +
+                            "ON CONFLICT(channel_id) DO UPDATE SET ign = excluded.ign, display_key = excluded.display_key")) {
+                ps.setLong(1, channelId);
+                ps.setString(2, ign);
+                ps.setString(3, displayKey);
+                ps.executeUpdate();
+            }
+        } catch (Exception ex) {
+            ex.printStackTrace();
+        }
+    }
+
+    /**
+     * Adds a new custom tag for this ticket, OR updates the exact displayKey already created by this ticket.
+     */
+    public static AddResult upsertCustomTag(long channelId, String requestedIgn, String rawTag) throws Exception {
         String baseUrl = Configuration.getConfig().getString("settings.pterodactyl.url");
         if (baseUrl == null || baseUrl.trim().isEmpty()) {
             baseUrl = "https://mc.bloom.host/api/client";
@@ -64,61 +113,75 @@ public final class PterodactylTagService {
         String serverId = Configuration.getConfig().getString("settings.pterodactyl.server-id").trim();
         String apiKey = Configuration.getConfig().getString("settings.pterodactyl.api-key").trim();
 
-        String cleanIgn = sanitizeIgn(ign);
-        if (cleanIgn.isEmpty()) {
-            throw new IllegalArgumentException("Could not determine a valid Minecraft IGN.");
+        TicketTagBinding existingBinding = getTicketTagBinding(channelId);
+        String cleanIgn = sanitizeIgn(requestedIgn);
+        if (cleanIgn.isEmpty() && existingBinding != null) {
+            cleanIgn = existingBinding.ign;
         }
+        if (cleanIgn.isEmpty()) {
+            throw new IllegalArgumentException("Could not determine a valid Minecraft IGN. Use 'Set IGN' first.");
+        }
+
         String cleanTag = rawTag.replace("\r", "").replace("\n", " ").trim();
         String yamlTag = cleanTag.replace("\\", "\\\\").replace("\"", "\\\"");
 
         String encodedFile = URLEncoder.encode(CUSTOM_TAGS_PATH, "UTF-8");
-        String existing = httpRequest(baseUrl + "/servers/" + serverId + "/files/contents?file=" + encodedFile,
+        String existingYaml = httpRequest(baseUrl + "/servers/" + serverId + "/files/contents?file=" + encodedFile,
                 "GET", apiKey, null, null);
 
-        InsertResult inserted = insertIntoCustomYml(existing, cleanIgn, yamlTag);
+        // If this ticket already created a specific displayKey for this player, update ONLY that key in-place!
+        String targetDisplayKey = (existingBinding != null && existingBinding.ign.equalsIgnoreCase(cleanIgn))
+                ? existingBinding.displayKey
+                : null;
+
+        InsertResult result = upsertInCustomYml(existingYaml, cleanIgn, targetDisplayKey, yamlTag);
 
         httpRequest(baseUrl + "/servers/" + serverId + "/files/write?file=" + encodedFile,
-                "POST", apiKey, "text/plain; charset=utf-8", inserted.updatedYaml);
+                "POST", apiKey, "text/plain; charset=utf-8", result.updatedYaml);
 
-        // Grant LuckPerms permission and reload PerchTags
-        sendConsoleCommand(baseUrl, serverId, apiKey, "lp user " + cleanIgn + " permission set custom." + cleanIgn);
+        // Save/update binding so future edits in this ticket modify this exact slot
+        saveTicketTagBinding(channelId, result.resolvedIgn, result.displayKey);
+
+        // Grant LuckPerms permission (safe/idempotent) and reload PerchTags
+        sendConsoleCommand(baseUrl, serverId, apiKey, "lp user " + result.resolvedIgn + " permission set custom." + result.resolvedIgn);
         sendConsoleCommand(baseUrl, serverId, apiKey, "plugman reload PerchTags");
 
-        return new AddResult(cleanIgn, "custom." + cleanIgn, inserted.displayKey);
+        return new AddResult(result.resolvedIgn, "custom." + result.resolvedIgn, result.displayKey, result.wasUpdate);
     }
 
-    private static InsertResult insertIntoCustomYml(String yaml, String ign, String escapedTag) {
+    private static InsertResult upsertInCustomYml(String yaml, String ign, String targetDisplayKey, String escapedTag) {
         String[] rawLines = yaml.replace("\r\n", "\n").replace("\r", "\n").split("\n", -1);
         List<String> lines = new ArrayList<>();
         for (String l : rawLines) {
             lines.add(l);
         }
 
-        // Look for an existing "  <ign>:" entry (case-insensitive)
         Pattern entryPattern = Pattern.compile("^  ([^\\s:#][^:]*):\\s*$");
         Pattern displayKeyPattern = Pattern.compile("^    (display(\\d*))\\s*:");
 
         int playerHeaderIdx = -1;
+        String resolvedIgn = ign;
         for (int i = 0; i < lines.size(); i++) {
             Matcher m = entryPattern.matcher(lines.get(i));
             if (m.matches() && m.group(1).trim().equalsIgnoreCase(ign)) {
                 playerHeaderIdx = i;
+                resolvedIgn = m.group(1).trim();
                 break;
             }
         }
 
         if (playerHeaderIdx == -1) {
-            // Append brand new player section at the end
+            String keyToUse = (targetDisplayKey != null && !targetDisplayKey.isEmpty()) ? targetDisplayKey : "display";
             StringBuilder sb = new StringBuilder(yaml.replaceAll("\\s+$", ""));
             sb.append("\n\n  ").append(ign).append(":\n");
-            sb.append("    display: \"").append(escapedTag).append("\"\n");
-            return new InsertResult(sb.toString(), "display");
+            sb.append("    ").append(keyToUse).append(": \"").append(escapedTag).append("\"\n");
+            return new InsertResult(sb.toString(), ign, keyToUse, false);
         }
 
-        // Find the end of this player's section and the highest displayN key
         int sectionEnd = playerHeaderIdx + 1;
         boolean hasBaseDisplay = false;
         int maxDisplayNum = 0;
+        int targetLineIdx = -1;
 
         while (sectionEnd < lines.size()) {
             String line = lines.get(sectionEnd);
@@ -127,7 +190,11 @@ public final class PterodactylTagService {
             }
             Matcher dm = displayKeyPattern.matcher(line);
             if (dm.find()) {
+                String fullKey = dm.group(1);
                 String numStr = dm.group(2);
+                if (targetDisplayKey != null && fullKey.equalsIgnoreCase(targetDisplayKey)) {
+                    targetLineIdx = sectionEnd;
+                }
                 if (numStr == null || numStr.isEmpty()) {
                     hasBaseDisplay = true;
                 } else {
@@ -141,21 +208,28 @@ public final class PterodactylTagService {
             sectionEnd++;
         }
 
-        String nextKey = !hasBaseDisplay ? "display" : ("display" + (maxDisplayNum + 1));
-
-        // Insert right after the last non-blank line in this player's section
-        int insertAt = sectionEnd;
-        while (insertAt > playerHeaderIdx + 1 && lines.get(insertAt - 1).trim().isEmpty()) {
-            insertAt--;
+        boolean wasUpdate = false;
+        String finalKey;
+        if (targetLineIdx != -1) {
+            // Update the exact existing display key belonging to this ticket!
+            lines.set(targetLineIdx, "    " + targetDisplayKey + ": \"" + escapedTag + "\"");
+            finalKey = targetDisplayKey;
+            wasUpdate = true;
+        } else {
+            finalKey = !hasBaseDisplay ? "display" : ("display" + (maxDisplayNum + 1));
+            int insertAt = sectionEnd;
+            while (insertAt > playerHeaderIdx + 1 && lines.get(insertAt - 1).trim().isEmpty()) {
+                insertAt--;
+            }
+            lines.add(insertAt, "    " + finalKey + ": \"" + escapedTag + "\"");
         }
-        lines.add(insertAt, "    " + nextKey + ": \"" + escapedTag + "\"");
 
         StringBuilder out = new StringBuilder();
         for (int i = 0; i < lines.size(); i++) {
             out.append(lines.get(i));
             if (i < lines.size() - 1) out.append('\n');
         }
-        return new InsertResult(out.toString(), nextKey);
+        return new InsertResult(out.toString(), resolvedIgn, finalKey, wasUpdate);
     }
 
     private static void sendConsoleCommand(String baseUrl, String serverId, String apiKey, String command) throws Exception {
@@ -202,10 +276,9 @@ public final class PterodactylTagService {
         return respText;
     }
 
-    private static String sanitizeIgn(String raw) {
+    public static String sanitizeIgn(String raw) {
         if (raw == null) return "";
         String trimmed = raw.trim();
-        // Strip leading/trailing punctuation or spaces, keep valid MC username characters
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < trimmed.length(); i++) {
             char c = trimmed.charAt(i);
@@ -232,13 +305,29 @@ public final class PterodactylTagService {
         }
     }
 
+    public static final class TicketTagBinding {
+        public final long channelId;
+        public final String ign;
+        public final String displayKey;
+
+        TicketTagBinding(long channelId, String ign, String displayKey) {
+            this.channelId = channelId;
+            this.ign = ign;
+            this.displayKey = displayKey;
+        }
+    }
+
     private static final class InsertResult {
         final String updatedYaml;
+        final String resolvedIgn;
         final String displayKey;
+        final boolean wasUpdate;
 
-        InsertResult(String updatedYaml, String displayKey) {
+        InsertResult(String updatedYaml, String resolvedIgn, String displayKey, boolean wasUpdate) {
             this.updatedYaml = updatedYaml;
+            this.resolvedIgn = resolvedIgn;
             this.displayKey = displayKey;
+            this.wasUpdate = wasUpdate;
         }
     }
 
@@ -246,11 +335,13 @@ public final class PterodactylTagService {
         public final String ign;
         public final String permission;
         public final String displayKey;
+        public final boolean wasUpdate;
 
-        AddResult(String ign, String permission, String displayKey) {
+        AddResult(String ign, String permission, String displayKey, boolean wasUpdate) {
             this.ign = ign;
             this.permission = permission;
             this.displayKey = displayKey;
+            this.wasUpdate = wasUpdate;
         }
     }
 }

@@ -68,10 +68,16 @@ public class TagPreviewEvent extends SpotEvent {
                             .addFile(png, "tag-preview.png");
 
                     if (isTagChannel && PterodactylTagService.isConfigured()) {
-                        String pendingId = PterodactylTagService.registerPending(tag, ign, channel.getIdLong());
-                        action = action.setActionRows(ActionRow.of(
-                                Button.success(PterodactylTagService.BUTTON_PREFIX + pendingId, "Add Tag to Server (" + ign + ")")
-                        ));
+                        PterodactylTagService.TicketTagBinding binding = PterodactylTagService.getTicketTagBinding(channel.getIdLong());
+                        String effectiveIgn = (binding != null) ? binding.ign : ign;
+                        String pendingId = PterodactylTagService.registerPending(tag, effectiveIgn, channel.getIdLong());
+                        Button mainBtn = (binding != null)
+                                ? Button.primary(PterodactylTagService.BUTTON_PREFIX + pendingId,
+                                        "Update Tag (" + binding.ign + " • " + binding.displayKey + ")")
+                                : Button.success(PterodactylTagService.BUTTON_PREFIX + pendingId,
+                                        "Add Tag to Server (" + effectiveIgn + ")");
+                        Button ignBtn = Button.secondary(PterodactylTagService.BUTTON_SET_IGN_PREFIX + pendingId, "Set IGN");
+                        action = action.setActionRows(ActionRow.of(mainBtn, ignBtn));
                     }
 
                     action.queue();

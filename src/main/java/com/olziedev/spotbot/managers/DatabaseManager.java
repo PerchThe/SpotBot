@@ -62,6 +62,9 @@ public class DatabaseManager extends Manager {
                     " category LONGTEXT," +
                     " embed_message_id LONGTEXT," +
                     " PRIMARY KEY(id))").execute();
+            con.prepareStatement("CREATE TABLE IF NOT EXISTS spot_ticket_tags(channel_id LONG PRIMARY KEY," +
+                    " ign TEXT," +
+                    " display_key TEXT)").execute();
             try {
                 con.prepareStatement("ALTER TABLE spot_suggestions ADD COLUMN members_voted LONGTEXT").execute();
             } catch (Exception ignored) {}
