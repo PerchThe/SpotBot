@@ -142,9 +142,12 @@ public final class PterodactylTagService {
         // Save/update binding so future edits in this ticket modify this exact slot
         saveTicketTagBinding(channelId, result.resolvedIgn, result.displayKey);
 
-        // Grant LuckPerms permission (safe/idempotent) and reload PerchTags
+        // Grant LuckPerms permission, reload PerchTags internally, and redeem voucher on first Add
         sendConsoleCommand(baseUrl, serverId, apiKey, "lp user " + result.resolvedIgn + " permission set custom." + result.resolvedIgn);
-        sendConsoleCommand(baseUrl, serverId, apiKey, "plugman reload PerchTags");
+        sendConsoleCommand(baseUrl, serverId, apiKey, "tags reload");
+        if (!result.wasUpdate) {
+            sendConsoleCommand(baseUrl, serverId, apiKey, "tags takevoucher " + result.resolvedIgn);
+        }
 
         return new AddResult(result.resolvedIgn, "custom." + result.resolvedIgn, result.displayKey, result.wasUpdate);
     }

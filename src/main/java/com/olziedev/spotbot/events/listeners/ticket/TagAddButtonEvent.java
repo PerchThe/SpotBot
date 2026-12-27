@@ -69,28 +69,23 @@ public class TagAddButtonEvent extends SpotEvent {
                 );
                 PterodactylTagService.removePending(pendingId);
 
-                String doneLabel = result.wasUpdate
-                        ? "Updated (" + result.ign + " • " + result.displayKey + ")"
-                        : "Added (" + result.ign + " • " + result.displayKey + ")";
+                String doneLabel = result.wasUpdate ? "Tag Updated!" : "Tag Added!";
 
                 event.getMessage()
                         .editMessageComponents(ActionRow.of(Button.success(componentId, doneLabel).asDisabled()))
                         .queue(null, err -> {});
 
                 String title = result.wasUpdate
-                        ? "Custom Tag Updated on Server!"
-                        : "Custom Tag Added to Server!";
+                        ? "Custom Tag Updated!"
+                        : "Custom Tag Added!";
+                String body = result.wasUpdate
+                        ? "Your custom tag has been updated on the server! Re-open **/tags** in-game to see the changes."
+                        : "Your custom tag is now live on the server! You can equip it in-game using **/tags**.\n\n"
+                                + "*Want to tweak anything? Just send an updated version here and we can adjust it for you!*";
 
                 EmbedBuilder done = new EmbedBuilder()
                         .setTitle(title)
-                        .setDescription(
-                                "**Player:** `" + result.ign + "`\n"
-                                        + "**Permission:** `" + result.permission + "`\n"
-                                        + "**Slot:** `custom.yml` → `" + result.displayKey + "`\n"
-                                        + "**By:** " + member.getAsMention() + "\n\n"
-                                        + "PerchTags has been reloaded — they can equip it with `/tags`!\n"
-                                        + "*If they post a revised tag in this ticket, clicking Update will edit only `" + result.displayKey + "`.*"
-                        )
+                        .setDescription(body)
                         .setColor(new Color(0x48AB76));
                 hook.sendMessageEmbeds(done.build()).queue();
             } catch (Exception ex) {
