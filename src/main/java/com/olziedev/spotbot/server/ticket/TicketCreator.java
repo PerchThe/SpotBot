@@ -23,11 +23,18 @@ import net.dv8tion.jda.api.interactions.components.selections.SelectionMenu;
 import net.dv8tion.jda.api.requests.restaction.ChannelAction;
 import net.dv8tion.jda.api.requests.restaction.MessageAction;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -103,86 +110,152 @@ public class TicketCreator {
                 ACTIVE_SETUP_CHANNELS.add(channel.getIdLong());
                 ticketMessage.sendMessage(channel).queue(m -> this.sendQuestionMessage(channel, member, category.getQuestions(), 0, new ArrayList<>(), answers -> {
                     ACTIVE_SETUP_CHANNELS.remove(channel.getIdLong());
-                    channel.getHistory().retrievePast(100).queue(messages -> channel.deleteMessages(messages).queue(done -> {
-                        StringBuilder pings = new StringBuilder();
-                        boolean pingOpener = Configuration.getConfig().get("settings.ticket.ping-opener") == null
-                                || Configuration.getConfig().getBoolean("settings.ticket.ping-opener");
-                        if (pingOpener) {
-                            pings.append(member.getAsMention()).append(" ");
-                        }
-                        category.getRoleIDs()
-                                .stream()
-                                .map(jda::getRoleById)
-                                .filter(Objects::nonNull)
-                                .forEach(x -> pings.append(x.getAsMention()).append(" "));
-                        SpotMessage answersMessage = new SpotMessage(Configuration.getConfig().getSection("settings.ticket.categories." + category.getKey() + ".ticket-answers-message"), null);
-                        StringBuilder questionsAnswers = new StringBuilder();
-                        String answerEntry = Configuration.getConfig().getString("settings.ticket.categories." + category.getKey() + ".ticket-answers-entry");
-                        String detectedTag = null;
-                        String detectedIgn = member.getEffectiveName();
-                        for (int i = 0; i < category.getQuestions().size(); i++) {
-                            String answer = answers.get(i).getContentRaw();
-                            String question = category.getQuestions().get(i);
-                            questionsAnswers.append(answerEntry.replace("%question%", question).replace("%answer%", answer));
-                            if (detectedTag == null && MinecraftTagRenderer.containsMinecraftFormatting(answer)) {
-                                List<String> blocks = MinecraftTagRenderer.extractTagBlocks(answer);
-                                if (!blocks.isEmpty()) {
-                                    detectedTag = blocks.get(0);
-                                }
-                            } else if (detectedTag == null && i == 0 && channel.getName().toLowerCase().startsWith("customtag-") && !answer.trim().isEmpty()) {
-                                detectedTag = answer.trim();
-                            }
-                            if (question.toLowerCase().contains("in-game name") && !answer.trim().isEmpty()) {
-                                IgnValidator.ValidationResult vr = IgnValidator.validate(answer.trim());
-                                detectedIgn = vr.valid ? vr.canonicalName : answer.trim();
+                    channel.getHistory().retrievePast(100).queue(messages -> SpotBot.getExecutor().submit(() -> {
+                        // 1. Download ALL user attachments BEFORE deleting any messages (otherwise Discord invalidates CDN URLs!)
+                        final long MAX_UPLOAD_BYTES = 7_500_000L; // safe under Discord's 8/10MB bot limit
+                        List<Message> chronological = new ArrayList<>(messages);
+                        Collections.reverse(chronological);
+
+                        Map<Long, Message.Attachment> uniqueAttachments = new LinkedHashMap<>();
+                        Map<Long, Long> attachmentToMessageId = new HashMap<>();
+                        for (Message histMsg : chronological) {
+                            if (histMsg.getAuthor().isBot()) continue;
+                            for (Message.Attachment att : histMsg.getAttachments()) {
+                                uniqueAttachments.put(att.getIdLong(), att);
+                                attachmentToMessageId.put(att.getIdLong(), histMsg.getIdLong());
                             }
                         }
-                        answersMessage.replaceOptions("%ping%", pings.toString().trim());
-                        answersMessage.replaceOptions("%member%", member.getAsMention());
-                        answersMessage.replaceOptions("%category%", category.getLabel());
-                        if (answersMessage.hasEmbed()) {
-                            answersMessage.getSpotEmbed().replaceOptions("%member%", member.getAsMention());
-                            answersMessage.getSpotEmbed().replaceOptions("%category%", category.getLabel());
-                            answersMessage.getSpotEmbed().replaceOptions("%questions_answers%", questionsAnswers.toString());
-                        }
-                        MessageAction action = answersMessage.sendMessage(channel).allowedMentions(Arrays.asList(Message.MentionType.values()));
-                        for (Message answer : answers) {
-                            for (Message.Attachment attachment : answer.getAttachments()) {
-                                try {
-                                    action = action.addFile(attachment.retrieveInputStream().get(), attachment.getFileName());
-                                } catch (Exception ex) {
-                                    ex.printStackTrace();
+                        for (Message ans : answers) {
+                            for (Message.Attachment att : ans.getAttachments()) {
+                                if (!uniqueAttachments.containsKey(att.getIdLong())) {
+                                    uniqueAttachments.put(att.getIdLong(), att);
+                                    attachmentToMessageId.put(att.getIdLong(), ans.getIdLong());
                                 }
                             }
                         }
-                        final String tagToRender = detectedTag;
-                        final String ignForRender = detectedIgn;
-                        action.queue(sent -> {
-                            if (tagToRender != null) {
-                                SpotBot.getExecutor().submit(() -> {
-                                    try {
-                                        byte[] png = MinecraftTagRenderer.renderTagPreview(tagToRender, ignForRender);
-                                        EmbedBuilder preview = new EmbedBuilder()
-                                                .setTitle("Minecraft Tag Preview")
-                                                .setDescription("Here's how your tag will look in Minecraft! This is your last chance to tweak anything, changes afterhand are not done!")
-                                                .setColor(new java.awt.Color(0x7DB597))
-                                                .setImage("attachment://tag-preview.png");
-                                        MessageAction previewAction = channel.sendMessageEmbeds(preview.build())
-                                                .addFile(png, "tag-preview.png");
-                                        if (channel.getName().toLowerCase().startsWith("customtag-") && PterodactylTagService.isConfigured()) {
-                                            String pendingId = PterodactylTagService.registerPending(tagToRender, ignForRender, channel.getIdLong());
-                                            previewAction = previewAction.setActionRows(ActionRow.of(
-                                                    Button.success(PterodactylTagService.BUTTON_PREFIX + pendingId, "Add Tag to Server (" + ignForRender + ")"),
-                                                    Button.secondary(PterodactylTagService.BUTTON_SET_IGN_PREFIX + pendingId, "Set IGN")
-                                            ));
-                                        }
-                                        previewAction.queue();
-                                    } catch (Exception ex) {
-                                        ex.printStackTrace();
+
+                        List<DownloadedAttachment> downloaded = new ArrayList<>();
+                        Set<Long> preserveMessageIds = new HashSet<>();
+                        Map<String, Integer> usedNames = new HashMap<>();
+
+                        for (Map.Entry<Long, Message.Attachment> entry : uniqueAttachments.entrySet()) {
+                            Message.Attachment att = entry.getValue();
+                            long srcMsgId = attachmentToMessageId.getOrDefault(entry.getKey(), -1L);
+                            if (att.getSize() > MAX_UPLOAD_BYTES) {
+                                // Too large to re-upload safely; keep the original message intact so the media isn't lost
+                                if (srcMsgId > 0) preserveMessageIds.add(srcMsgId);
+                                continue;
+                            }
+                            try {
+                                byte[] bytes = downloadAttachmentBytes(att);
+                                if (bytes != null && bytes.length > 0 && bytes.length <= MAX_UPLOAD_BYTES) {
+                                    String safeName = deduplicateFileName(att.getFileName(), usedNames);
+                                    downloaded.add(new DownloadedAttachment(safeName, bytes));
+                                } else if (srcMsgId > 0) {
+                                    preserveMessageIds.add(srcMsgId);
+                                }
+                            } catch (Exception ex) {
+                                ex.printStackTrace();
+                                if (srcMsgId > 0) preserveMessageIds.add(srcMsgId);
+                            }
+                        }
+
+                        // 2. Delete setup messages (excluding any oversized/failed-download attachment messages)
+                        List<Message> toDelete = new ArrayList<>();
+                        for (Message histMsg : messages) {
+                            if (!preserveMessageIds.contains(histMsg.getIdLong())) {
+                                toDelete.add(histMsg);
+                            }
+                        }
+
+                        Runnable postSummary = () -> {
+                            StringBuilder pings = new StringBuilder();
+                            boolean pingOpener = Configuration.getConfig().get("settings.ticket.ping-opener") == null
+                                    || Configuration.getConfig().getBoolean("settings.ticket.ping-opener");
+                            if (pingOpener) {
+                                pings.append(member.getAsMention()).append(" ");
+                            }
+                            category.getRoleIDs()
+                                    .stream()
+                                    .map(jda::getRoleById)
+                                    .filter(Objects::nonNull)
+                                    .forEach(x -> pings.append(x.getAsMention()).append(" "));
+                            SpotMessage answersMessage = new SpotMessage(Configuration.getConfig().getSection("settings.ticket.categories." + category.getKey() + ".ticket-answers-message"), null);
+                            StringBuilder questionsAnswers = new StringBuilder();
+                            String answerEntry = Configuration.getConfig().getString("settings.ticket.categories." + category.getKey() + ".ticket-answers-entry");
+                            String detectedTag = null;
+                            String detectedIgn = member.getEffectiveName();
+                            for (int i = 0; i < category.getQuestions().size(); i++) {
+                                Message ansMsg = answers.get(i);
+                                String answer = ansMsg.getContentRaw();
+                                if (answer.trim().isEmpty() && !ansMsg.getAttachments().isEmpty()) {
+                                    answer = "*(Attachment)*";
+                                }
+                                String question = category.getQuestions().get(i);
+                                questionsAnswers.append(answerEntry.replace("%question%", question).replace("%answer%", answer));
+                                if (detectedTag == null && MinecraftTagRenderer.containsMinecraftFormatting(answer)) {
+                                    List<String> blocks = MinecraftTagRenderer.extractTagBlocks(answer);
+                                    if (!blocks.isEmpty()) {
+                                        detectedTag = blocks.get(0);
                                     }
-                                });
+                                } else if (detectedTag == null && i == 0 && channel.getName().toLowerCase().startsWith("customtag-") && !answer.trim().isEmpty() && !answer.equals("*(Attachment)*")) {
+                                    detectedTag = answer.trim();
+                                }
+                                if (question.toLowerCase().contains("in-game name") && !answer.trim().isEmpty()) {
+                                    IgnValidator.ValidationResult vr = IgnValidator.validate(answer.trim());
+                                    detectedIgn = vr.valid ? vr.canonicalName : answer.trim();
+                                }
                             }
-                        });
+                            answersMessage.replaceOptions("%ping%", pings.toString().trim());
+                            answersMessage.replaceOptions("%member%", member.getAsMention());
+                            answersMessage.replaceOptions("%category%", category.getLabel());
+                            if (answersMessage.hasEmbed()) {
+                                answersMessage.getSpotEmbed().replaceOptions("%member%", member.getAsMention());
+                                answersMessage.getSpotEmbed().replaceOptions("%category%", category.getLabel());
+                                answersMessage.getSpotEmbed().replaceOptions("%questions_answers%", questionsAnswers.toString());
+                            }
+                            MessageAction action = answersMessage.sendMessage(channel).allowedMentions(Arrays.asList(Message.MentionType.values()));
+                            final String tagToRender = detectedTag;
+                            final String ignForRender = detectedIgn;
+                            action.queue(sent -> {
+                                // 3. Re-upload all downloaded attachments in safe size/count batches
+                                if (!downloaded.isEmpty()) {
+                                    sendDownloadedAttachments(channel, downloaded, MAX_UPLOAD_BYTES);
+                                }
+                                if (tagToRender != null) {
+                                    SpotBot.getExecutor().submit(() -> {
+                                        try {
+                                            byte[] png = MinecraftTagRenderer.renderTagPreview(tagToRender, ignForRender);
+                                            EmbedBuilder preview = new EmbedBuilder()
+                                                    .setTitle("Minecraft Tag Preview")
+                                                    .setDescription("Here's how your tag will look in Minecraft! This is your last chance to tweak anything, changes afterhand are not done!")
+                                                    .setColor(new java.awt.Color(0x7DB597))
+                                                    .setImage("attachment://tag-preview.png");
+                                            MessageAction previewAction = channel.sendMessageEmbeds(preview.build())
+                                                    .addFile(png, "tag-preview.png");
+                                            if (channel.getName().toLowerCase().startsWith("customtag-") && PterodactylTagService.isConfigured()) {
+                                                String pendingId = PterodactylTagService.registerPending(tagToRender, ignForRender, channel.getIdLong());
+                                                previewAction = previewAction.setActionRows(ActionRow.of(
+                                                        Button.success(PterodactylTagService.BUTTON_PREFIX + pendingId, "Add Tag to Server (" + ignForRender + ")"),
+                                                        Button.secondary(PterodactylTagService.BUTTON_SET_IGN_PREFIX + pendingId, "Set IGN")
+                                                ));
+                                            }
+                                            previewAction.queue();
+                                        } catch (Exception ex) {
+                                            ex.printStackTrace();
+                                        }
+                                    });
+                                }
+                            });
+                        };
+
+                        if (toDelete.size() >= 2) {
+                            channel.deleteMessages(toDelete).queue(done -> postSummary.run(), err -> postSummary.run());
+                        } else if (toDelete.size() == 1) {
+                            toDelete.get(0).delete().queue(done -> postSummary.run(), err -> postSummary.run());
+                        } else {
+                            postSummary.run();
+                        }
                     }));
                 }));
             });
@@ -312,5 +385,65 @@ public class TicketCreator {
 
     public SelectionMenu getSelectionMenu() {
         return this.selectionMenu;
+    }
+
+    private static class DownloadedAttachment {
+        final String fileName;
+        final byte[] data;
+
+        DownloadedAttachment(String fileName, byte[] data) {
+            this.fileName = fileName;
+            this.data = data;
+        }
+    }
+
+    private static byte[] downloadAttachmentBytes(Message.Attachment attachment) throws Exception {
+        try (InputStream in = attachment.retrieveInputStream().get(30, TimeUnit.SECONDS);
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int read;
+            while ((read = in.read(buf)) != -1) {
+                out.write(buf, 0, read);
+            }
+            return out.toByteArray();
+        }
+    }
+
+    private static String deduplicateFileName(String rawName, Map<String, Integer> usedNames) {
+        String baseName = (rawName == null || rawName.trim().isEmpty()) ? "attachment.png" : rawName.trim();
+        int count = usedNames.getOrDefault(baseName.toLowerCase(), 0) + 1;
+        usedNames.put(baseName.toLowerCase(), count);
+        if (count == 1) return baseName;
+        int dot = baseName.lastIndexOf('.');
+        if (dot > 0) {
+            return baseName.substring(0, dot) + "_" + count + baseName.substring(dot);
+        }
+        return baseName + "_" + count;
+    }
+
+    private static void sendDownloadedAttachments(TextChannel channel, List<DownloadedAttachment> files, long maxBatchBytes) {
+        List<DownloadedAttachment> batch = new ArrayList<>();
+        long batchBytes = 0L;
+        for (DownloadedAttachment file : files) {
+            if (!batch.isEmpty() && (batch.size() >= 10 || batchBytes + file.data.length > maxBatchBytes)) {
+                sendAttachmentBatch(channel, new ArrayList<>(batch));
+                batch.clear();
+                batchBytes = 0L;
+            }
+            batch.add(file);
+            batchBytes += file.data.length;
+        }
+        if (!batch.isEmpty()) {
+            sendAttachmentBatch(channel, batch);
+        }
+    }
+
+    private static void sendAttachmentBatch(TextChannel channel, List<DownloadedAttachment> batch) {
+        if (batch.isEmpty()) return;
+        MessageAction action = channel.sendMessage("**Attachments:**");
+        for (DownloadedAttachment file : batch) {
+            action = action.addFile(file.data, file.fileName);
+        }
+        action.queue(null, Throwable::printStackTrace);
     }
 }
