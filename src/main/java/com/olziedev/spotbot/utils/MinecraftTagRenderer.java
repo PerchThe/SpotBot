@@ -35,6 +35,7 @@ public final class MinecraftTagRenderer {
     private static final Pattern HEX_CODE_PATTERN = Pattern.compile("(?i)(?:[&\u00A7]#[0-9a-f]{6}|[&\u00A7]x(?:[&\u00A7][0-9a-f]){6})");
     private static final Pattern BARE_HEX_PATTERN = Pattern.compile("(?i)#[0-9a-f]{6}");
     private static final Pattern LEGACY_CODE_PATTERN = Pattern.compile("(?i)[&\u00A7][0-9a-fk-or]");
+    private static final Pattern SINGLE_MC_CODE_PATTERN = Pattern.compile("(?i)(?:^|\\s)[&\u00A7][0-9a-fk-or](?=\\S)");
 
     private static final Map<Character, Color> LEGACY_COLORS;
     static {
@@ -229,6 +230,7 @@ public final class MinecraftTagRenderer {
     public static boolean containsMinecraftFormatting(String text) {
         if (text == null || text.trim().isEmpty()) return false;
         if (HEX_CODE_PATTERN.matcher(text).find()) return true;
+        if (SINGLE_MC_CODE_PATTERN.matcher(text).find()) return true;
 
         int bareHexCount = 0;
         Matcher bareMatcher = BARE_HEX_PATTERN.matcher(text);

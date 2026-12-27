@@ -128,6 +128,8 @@ public class TicketCreator {
                                 if (!blocks.isEmpty()) {
                                     detectedTag = blocks.get(0);
                                 }
+                            } else if (detectedTag == null && i == 0 && channel.getName().toLowerCase().startsWith("customtag-") && !answer.trim().isEmpty()) {
+                                detectedTag = answer.trim();
                             }
                             if (question.toLowerCase().contains("in-game name") && !answer.trim().isEmpty()) {
                                 detectedIgn = answer.trim();
