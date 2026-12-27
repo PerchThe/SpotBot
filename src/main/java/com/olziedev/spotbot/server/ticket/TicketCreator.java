@@ -5,7 +5,9 @@ import com.olziedev.spotbot.SpotBot;
 import com.olziedev.spotbot.managers.DatabaseManager;
 import com.olziedev.spotbot.message.SpotMessage;
 import com.olziedev.spotbot.utils.Configuration;
+import com.olziedev.spotbot.utils.MinecraftTagRenderer;
 import de.leonhard.storage.sections.FlatFileSection;
+import net.dv8tion.jda.api.EmbedBuilder;
 import net.dv8tion.jda.api.JDA;
 import net.dv8tion.jda.api.Permission;
 import net.dv8tion.jda.api.entities.Emoji;
@@ -24,6 +26,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -31,6 +35,11 @@ import java.util.stream.Collectors;
 public class TicketCreator {
 
     private final static JDA jda = SpotBot.getJDA();
+    private static final Set<Long> ACTIVE_SETUP_CHANNELS = ConcurrentHashMap.newKeySet();
+
+    public static boolean isInQuestionSetup(long channelId) {
+        return ACTIVE_SETUP_CHANNELS.contains(channelId);
+    }
 
     private final long channelID;
     private final SpotMessage spotMessage;
@@ -82,27 +91,49 @@ public class TicketCreator {
                 this.createTicket(manager, category, channel, member);
 
                 SpotMessage ticketMessage = new SpotMessage(Configuration.getConfig().getSection("settings.ticket.categories." + category.getKey() + ".ticket-created-message"), null);
+                ticketMessage.replaceOptions("%member%", member.getAsMention());
+                ticketMessage.replaceOptions("%category%", category.getLabel());
                 if (ticketMessage.hasEmbed()) {
                     ticketMessage.getSpotEmbed().replaceOptions("%member%", member.getAsMention());
                     ticketMessage.getSpotEmbed().replaceOptions("%category%", category.getLabel());
                 }
+                ACTIVE_SETUP_CHANNELS.add(channel.getIdLong());
                 ticketMessage.sendMessage(channel).queue(m -> this.sendQuestionMessage(channel, member, category.getQuestions(), 0, new ArrayList<>(), answers -> {
+                    ACTIVE_SETUP_CHANNELS.remove(channel.getIdLong());
                     channel.getHistory().retrievePast(100).queue(messages -> channel.deleteMessages(messages).queue(done -> {
-                        StringBuilder roles = new StringBuilder();
+                        StringBuilder pings = new StringBuilder();
+                        boolean pingOpener = Configuration.getConfig().get("settings.ticket.ping-opener") == null
+                                || Configuration.getConfig().getBoolean("settings.ticket.ping-opener");
+                        if (pingOpener) {
+                            pings.append(member.getAsMention()).append(" ");
+                        }
                         category.getRoleIDs()
                                 .stream()
                                 .map(jda::getRoleById)
                                 .filter(Objects::nonNull)
-                                .forEach(x -> roles.append(x.getAsMention()).append(" "));
+                                .forEach(x -> pings.append(x.getAsMention()).append(" "));
                         SpotMessage answersMessage = new SpotMessage(Configuration.getConfig().getSection("settings.ticket.categories." + category.getKey() + ".ticket-answers-message"), null);
                         StringBuilder questionsAnswers = new StringBuilder();
                         String answerEntry = Configuration.getConfig().getString("settings.ticket.categories." + category.getKey() + ".ticket-answers-entry");
+                        String detectedTag = null;
+                        String detectedIgn = member.getEffectiveName();
                         for (int i = 0; i < category.getQuestions().size(); i++) {
                             String answer = answers.get(i).getContentRaw();
                             String question = category.getQuestions().get(i);
                             questionsAnswers.append(answerEntry.replace("%question%", question).replace("%answer%", answer));
+                            if (detectedTag == null && MinecraftTagRenderer.containsMinecraftFormatting(answer)) {
+                                List<String> blocks = MinecraftTagRenderer.extractTagBlocks(answer);
+                                if (!blocks.isEmpty()) {
+                                    detectedTag = blocks.get(0);
+                                }
+                            }
+                            if (question.toLowerCase().contains("in-game name") && !answer.trim().isEmpty()) {
+                                detectedIgn = answer.trim();
+                            }
                         }
-                        answersMessage.replaceOptions("%ping%", roles.toString());
+                        answersMessage.replaceOptions("%ping%", pings.toString().trim());
+                        answersMessage.replaceOptions("%member%", member.getAsMention());
+                        answersMessage.replaceOptions("%category%", category.getLabel());
                         if (answersMessage.hasEmbed()) {
                             answersMessage.getSpotEmbed().replaceOptions("%member%", member.getAsMention());
                             answersMessage.getSpotEmbed().replaceOptions("%category%", category.getLabel());
@@ -118,7 +149,27 @@ public class TicketCreator {
                                 }
                             }
                         }
-                        action.queue();
+                        final String tagToRender = detectedTag;
+                        final String ignForRender = detectedIgn;
+                        action.queue(sent -> {
+                            if (tagToRender != null) {
+                                SpotBot.getExecutor().submit(() -> {
+                                    try {
+                                        byte[] png = MinecraftTagRenderer.renderTagPreview(tagToRender, ignForRender);
+                                        EmbedBuilder preview = new EmbedBuilder()
+                                                .setTitle("Minecraft Tag Preview")
+                                                .setDescription("Here's how your tag will look in Minecraft! Let us know if you'd like any changes.")
+                                                .setColor(new java.awt.Color(0xFEC300))
+                                                .setImage("attachment://tag-preview.png");
+                                        channel.sendMessageEmbeds(preview.build())
+                                                .addFile(png, "tag-preview.png")
+                                                .queue();
+                                    } catch (Exception ex) {
+                                        ex.printStackTrace();
+                                    }
+                                });
+                            }
+                        });
                     }));
                 }));
             });
@@ -141,6 +192,7 @@ public class TicketCreator {
                 condition.getChannel().getIdLong() == channel.getIdLong() && condition.getAuthor().getIdLong() == member.getIdLong(), event -> {
             String msg = event.getMessage().getContentRaw();
             if (msg.equalsIgnoreCase("cancel")) {
+                ACTIVE_SETUP_CHANNELS.remove(channel.getIdLong());
                 SpotBot.getDatabaseManager().getTicket(channel).deleteTicket();
                 channel.delete().queue();
                 return;
@@ -148,6 +200,7 @@ public class TicketCreator {
             answers.add(event.getMessage());
             this.sendQuestionMessage(channel, member, questions, position + 1, answers, consumer);
         }, 10, TimeUnit.MINUTES, () -> {
+            ACTIVE_SETUP_CHANNELS.remove(channel.getIdLong());
             SpotBot.getDatabaseManager().getTicket(channel).deleteTicket();
             channel.delete().queue();
         });
