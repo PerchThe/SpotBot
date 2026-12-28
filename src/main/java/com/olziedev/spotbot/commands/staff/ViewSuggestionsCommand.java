@@ -10,6 +10,7 @@ import com.olziedev.spotbot.utils.Configuration;
 import de.leonhard.storage.sections.FlatFileSection;
 import net.dv8tion.jda.api.interactions.InteractionHook;
 import net.dv8tion.jda.api.interactions.commands.CommandInteraction;
+import net.dv8tion.jda.api.interactions.commands.OptionMapping;
 import net.dv8tion.jda.api.interactions.commands.OptionType;
 import net.dv8tion.jda.api.interactions.commands.build.OptionData;
 import net.dv8tion.jda.api.interactions.components.ActionRow;
@@ -48,26 +49,46 @@ public class ViewSuggestionsCommand extends SlashCommand {
 
     @Override
     public void onExecute(SlashExecutor cmd) {
-        long suggestionID = cmd.getOption("suggest-id").getAsLong();
+        OptionMapping idOpt = cmd.getOption("suggest-id");
+        OptionMapping statusOpt = cmd.getOption("status");
+        if (idOpt == null || statusOpt == null) {
+            new SpotMessage(Configuration.getLang().getSection("lang.suggestion-id-not-found"), cmd).sendMessage().queue();
+            return;
+        }
+        long suggestionID = idOpt.getAsLong();
         Suggestion suggestion = SpotBot.getDatabaseManager().getSuggestions().get(suggestionID);
         if (suggestion == null) {
             new SpotMessage(Configuration.getLang().getSection("lang.suggestion-id-not-found"), cmd).sendMessage().queue();
             return;
         }
-        SuggestionStatus status = SuggestionStatus.valueOf(cmd.getOption("status").getAsString().toUpperCase());
+        SuggestionStatus status;
+        try {
+            status = SuggestionStatus.valueOf(statusOpt.getAsString().toUpperCase());
+        } catch (IllegalArgumentException ex) {
+            new SpotMessage(Configuration.getLang().getSection("lang.no-members-found"), cmd).sendMessage().queue();
+            return;
+        }
         sendMessage(null, new PageData(1, suggestion, status), cmd.getEvent());
     }
 
     public static void sendMessage(ComponentInteraction interaction, PageData pageData, CommandInteraction channel) {
+        if (pageData == null || pageData.suggestion == null || pageData.status == null) return;
         List<Long> members = pageData.status.getMembers(pageData.suggestion.getMembersVoted());
         if (members.isEmpty()) {
-            new SpotMessage(Configuration.getLang().getSection("lang.no-members-found"), null).sendMessage(channel).queue();
+            SpotMessage emptyMsg = new SpotMessage(Configuration.getLang().getSection("lang.no-members-found"), null);
+            if (channel != null) {
+                emptyMsg.sendMessage(channel).queue();
+            } else if (interaction != null) {
+                emptyMsg.editMessage(interaction).setActionRows().queue();
+            }
             return;
         }
-        int pages = (int) Math.ceil((double) members.size() / MEMBERS_PER_PAGE);
-        pageData.setPages(pages);
+        int totalPages = (int) Math.ceil((double) members.size() / MEMBERS_PER_PAGE);
+        pageData.setPages(totalPages);
+        if (pageData.currentPage < 1) pageData.setCurrentPage(1);
+        if (pageData.currentPage > totalPages) pageData.setCurrentPage(totalPages);
         int start = (pageData.currentPage - 1) * MEMBERS_PER_PAGE;
-        List<Long> membersOnPage = members.subList((pageData.currentPage - 1) * MEMBERS_PER_PAGE, Math.min(start + MEMBERS_PER_PAGE, members.size()));
+        List<Long> membersOnPage = members.subList(start, Math.min(start + MEMBERS_PER_PAGE, members.size()));
         StringBuilder builder = new StringBuilder();
         for (Long member : membersOnPage) {
             builder.append("<@").append(member).append(">\n");
@@ -76,14 +97,16 @@ public class ViewSuggestionsCommand extends SlashCommand {
         SpotMessage spotMessage = new SpotMessage(Configuration.getLang().getSection("lang.suggestion-members"), null);
         spotMessage.replaceOptions("%members%", builder.toString());
         spotMessage.replaceOptions("%page%", String.valueOf(pageData.currentPage));
-        spotMessage.replaceOptions("%pages%", String.valueOf(pages));
+        spotMessage.replaceOptions("%pages%", String.valueOf(totalPages));
         spotMessage.replaceOptions("%suggestion-id%", String.valueOf(suggestion.getID()));
         spotMessage.replaceOptions("%status%", pageData.status.name().toLowerCase());
-        spotMessage.getSpotEmbed().replaceOptions("%members%", builder.toString());
-        spotMessage.getSpotEmbed().replaceOptions("%page%", String.valueOf(pageData.currentPage));
-        spotMessage.getSpotEmbed().replaceOptions("%pages%", String.valueOf(pages));
-        spotMessage.getSpotEmbed().replaceOptions("%suggestion-id%", String.valueOf(suggestion.getID()));
-        spotMessage.getSpotEmbed().replaceOptions("%status%", pageData.status.name().toLowerCase());
+        if (spotMessage.hasEmbed()) {
+            spotMessage.getSpotEmbed().replaceOptions("%members%", builder.toString());
+            spotMessage.getSpotEmbed().replaceOptions("%page%", String.valueOf(pageData.currentPage));
+            spotMessage.getSpotEmbed().replaceOptions("%pages%", String.valueOf(totalPages));
+            spotMessage.getSpotEmbed().replaceOptions("%suggestion-id%", String.valueOf(suggestion.getID()));
+            spotMessage.getSpotEmbed().replaceOptions("%status%", pageData.status.name().toLowerCase());
+        }
 
         Supplier<ActionRow> rows = () -> {
             Button previous = spotMessage.getButton("suggestion_previous");
@@ -93,17 +116,31 @@ public class ViewSuggestionsCommand extends SlashCommand {
             // then alter the buttons if needed. if the page is 1, then we disable the back button
             // if the page is the last page, then we disable the next button
             if (pageData.currentPage == 1) previous = previous.asDisabled();
-            if (pageData.currentPage == pages) next = next.asDisabled();
+            if (pageData.currentPage == totalPages) next = next.asDisabled();
 
             return ActionRow.of(previous, next);
         };
-        Consumer<InteractionHook> msg = x -> {
-            ViewSuggestionsCommand.pages.put(x.getInteraction().getIdLong(), pageData);
-        };
         ActionRow rowsList = rows.get();
         spotMessage.getButtons().clear();
-        if (channel != null) spotMessage.sendMessage(channel).addActionRows(rowsList).queue(msg);
-        if (interaction != null) spotMessage.editMessage(interaction).setActionRows(rowsList).queue(msg);
+        if (channel != null) {
+            Consumer<InteractionHook> msg = hook -> hook.retrieveOriginal().queue(
+                    m -> ViewSuggestionsCommand.pages.put(m.getIdLong(), pageData),
+                    f -> {}
+            );
+            if (rowsList != null) {
+                spotMessage.sendMessage(channel).addActionRows(rowsList).queue(msg);
+            } else {
+                spotMessage.sendMessage(channel).queue(msg);
+            }
+            return;
+        }
+        if (interaction != null) {
+            if (rowsList != null) {
+                spotMessage.editMessage(interaction).setActionRows(rowsList).queue();
+            } else {
+                spotMessage.editMessage(interaction).queue();
+            }
+        }
     }
 
     public static class PageData {

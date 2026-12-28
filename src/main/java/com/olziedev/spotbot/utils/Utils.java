@@ -42,40 +42,52 @@ public class Utils {
         return sec;
     }
 
-    public static int parseShortTime(String timestr) {
+    public static String clampButtonLabel(String label) {
+        if (label == null) return "";
+        if (label.length() <= 80) return label;
+        return label.substring(0, 77) + "...";
+    }
+
+    public static long parseShortTime(String timestr) {
         return parseShortTime(timestr, true);
     }
 
-    public static int parseShortTime(String timestr, boolean handleSeconds) {
-        timestr = timestr.replace("r", "");
-        if (!timestr.matches("\\d{1,8}[smhdwMy]")) {
-            if (!handleSeconds) return -1;
+    public static long parseShortTime(String timestr, boolean handleSeconds) {
+        if (timestr == null) return -1L;
+        timestr = timestr.trim().replace("r", "");
+        if (!timestr.matches("\\d{1,12}[smhdwMy]")) {
+            if (!handleSeconds) return -1L;
 
             try {
-                return Integer.parseInt(timestr);
+                long parsed = Long.parseLong(timestr);
+                return parsed < 0 ? -1L : parsed;
             } catch (Exception ignored) {}
-            return -1;
+            return -1L;
         }
-        int multiplier = 1;
+        long multiplier = 1L;
         switch (timestr.charAt(timestr.length() - 1)) {
             case 'y':
-                multiplier *= 12;
+                multiplier *= 12L;
             case 'M':
-                multiplier *= 4;
+                multiplier *= 4L;
             case 'w':
-                multiplier *= 7;
+                multiplier *= 7L;
             case 'd':
-                multiplier *= 24;
+                multiplier *= 24L;
             case 'h':
-                multiplier *= 60;
+                multiplier *= 60L;
             case 'm':
-                multiplier *= 60;
+                multiplier *= 60L;
             case 's':
                 timestr = timestr.substring(0, timestr.length() - 1);
             default:
         }
-        if (Integer.parseInt(timestr) < 0) return -1;
-
-        return (multiplier * Integer.parseInt(timestr));
+        try {
+            long value = Long.parseLong(timestr);
+            if (value < 0) return -1L;
+            return Math.multiplyExact(multiplier, value);
+        } catch (ArithmeticException | NumberFormatException ex) {
+            return -1L;
+        }
     }
 }

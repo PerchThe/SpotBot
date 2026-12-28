@@ -65,6 +65,7 @@ settings:
         color: "#fcba03"
     dropdown-placeholder: "Create a ticket"
     reply-message: "Created ticket! Check %channel% for the ticket."
+    ticket-exists: "You already have a ticket open! %channel%"
     permissions:
     - "VIEW_CHANNEL"
     - "MESSAGE_HISTORY"

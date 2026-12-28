@@ -6,11 +6,11 @@ import com.olziedev.spotbot.message.SpotMessage;
 import com.olziedev.spotbot.utils.Configuration;
 import net.dv8tion.jda.api.entities.*;
 
-import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 public class Ticket {
@@ -33,16 +33,22 @@ public class Ticket {
         }
 
         try {
-            Connection con = manager.getConnection();
-            PreparedStatement ps = con.prepareStatement("SELECT * FROM spot_tickets WHERE id = ?");
-            ps.setLong(1, this.id);
-            ResultSet result = ps.executeQuery();
-            while (result.next()) {
-                this.userID = result.getLong("owner_id");
-                this.category = result.getString("category");
-                textChannel.retrieveMessageById(result.getLong("embed_message_id")).queue(m -> this.embedMessage = m, f -> {
-                });
-            }
+            manager.execute(con -> {
+                try (PreparedStatement ps = con.prepareStatement("SELECT * FROM spot_tickets WHERE id = ?")) {
+                    ps.setLong(1, this.id);
+                    try (ResultSet result = ps.executeQuery()) {
+                        while (result.next()) {
+                            this.userID = result.getLong("owner_id");
+                            this.category = result.getString("category");
+                            long embedMsgId = result.getLong("embed_message_id");
+                            if (embedMsgId > 0) {
+                                textChannel.retrieveMessageById(embedMsgId).queue(m -> this.embedMessage = m, f -> {
+                                });
+                            }
+                        }
+                    }
+                }
+            });
         } catch (Exception ex) {
             ex.printStackTrace();
         }
@@ -73,10 +79,12 @@ public class Ticket {
         manager.removeTicket(this);
 
         try {
-            Connection con = manager.getConnection();
-            PreparedStatement ps = con.prepareStatement("DELETE FROM spot_tickets WHERE id = ?");
-            ps.setLong(1, this.id);
-            ps.executeUpdate();
+            manager.execute(con -> {
+                try (PreparedStatement ps = con.prepareStatement("DELETE FROM spot_tickets WHERE id = ?")) {
+                    ps.setLong(1, this.id);
+                    ps.executeUpdate();
+                }
+            });
         } catch (Exception ex) {
             ex.printStackTrace();
         }
@@ -84,88 +92,64 @@ public class Ticket {
 
     public void close(Member closed, long date) {
         TextChannel channel = this.getTextChannel();
+        if (channel == null) return;
         new TicketTranscript(this).createTranscript(url -> {
             if (url == null) return;
 
+            User creatorUser = this.manager.jda.getUserById(this.userID);
+            String creator = creatorUser == null ? "Null (Member Left)?" : creatorUser.getAsTag();
+            String closedTag = closed == null ? "Unknown" : closed.getUser().getAsTag();
+            TicketCategory cat = this.getCategory();
+            String categoryLabel = cat == null ? (this.category == null ? "Unknown" : this.category) : cat.getLabel();
+
             if (Configuration.getConfig().getBoolean("settings.ticket.send-transcript-to-added-users")) {
-                List<Member> members = new ArrayList<>(channel.getMemberPermissionOverrides()).stream().filter(PermissionOverride::isMemberOverride).map(PermissionOverride::getMember).collect(Collectors.toList());
+                List<Member> members = new ArrayList<>(channel.getMemberPermissionOverrides()).stream()
+                        .filter(PermissionOverride::isMemberOverride)
+                        .map(PermissionOverride::getMember)
+                        .filter(Objects::nonNull)
+                        .collect(Collectors.toList());
                 for (Member member : members) {
                     if (member.getIdLong() == manager.jda.getSelfUser().getIdLong()) continue;
 
-                    if (member.getIdLong() == this.userID) {
-                            String creator;
-                            try {
-                                creator = this.manager.jda.getUserById(this.userID).getAsTag();
-                            } catch (final Exception ex) {
-                                creator = "Null (Member Left)?";
-                            }
-                            try {
-                                PrivateChannel dm = member.getUser().openPrivateChannel().complete();
-                                SpotMessage spotMessage = new SpotMessage(Configuration.getLang().getSection("lang.transcript-user-sent-owner"), null);
-                                spotMessage.replaceOptions("%closed%", closed.getUser().getAsTag());
-                                spotMessage.replaceOptions("%creator%", creator);
-                                spotMessage.replaceOptions("%category%", this.getCategory().getLabel());
-                                spotMessage.replaceOptions("%date%", "<t:" + date + ">");
-                                spotMessage.replaceOptions("%url%", url);
-                                if (spotMessage.hasEmbed()) {
-                                    spotMessage.getSpotEmbed().replaceOptions("%closed%", creator);
-                                    spotMessage.getSpotEmbed().replaceOptions("%creator%", manager.jda.getUserById(this.userID).getAsTag());
-                                    spotMessage.getSpotEmbed().replaceOptions("%category%", this.getCategory().getLabel());
-                                    spotMessage.getSpotEmbed().replaceOptions("%date%", "<t:" + date + ">");
-                                    spotMessage.replaceOptions("%url%", url);
-                                }
-                                spotMessage.sendMessage(dm).complete();
-                            } catch (Throwable ignored) {
-                            }
-                            continue;
-                    }
-                    String creator;
-                    try {
-                        creator = this.manager.jda.getUserById(this.userID).getAsTag();
-                    } catch (final Exception ex) {
-                        creator = "Null (Member Left)?";
-                    }
+                    String langKey = member.getIdLong() == this.userID ? "lang.transcript-user-sent-owner" : "lang.transcript-user-sent";
                     try {
                         PrivateChannel dm = member.getUser().openPrivateChannel().complete();
-                        SpotMessage spotMessage = new SpotMessage(Configuration.getLang().getSection("lang.transcript-user-sent"), null);
-                        spotMessage.replaceOptions("%closed%", closed.getUser().getAsTag());
+                        SpotMessage spotMessage = new SpotMessage(Configuration.getLang().getSection(langKey), null);
+                        spotMessage.replaceOptions("%closed%", closedTag);
                         spotMessage.replaceOptions("%creator%", creator);
-                        spotMessage.replaceOptions("%category%", this.getCategory().getLabel());
+                        spotMessage.replaceOptions("%category%", categoryLabel);
                         spotMessage.replaceOptions("%date%", "<t:" + date + ">");
                         spotMessage.replaceOptions("%url%", url);
                         if (spotMessage.hasEmbed()) {
-                            spotMessage.getSpotEmbed().replaceOptions("%closed%", creator);
-                            spotMessage.getSpotEmbed().replaceOptions("%creator%", manager.jda.getUserById(this.userID).getAsTag());
-                            spotMessage.getSpotEmbed().replaceOptions("%category%", this.getCategory().getLabel());
+                            spotMessage.getSpotEmbed().replaceOptions("%closed%", closedTag);
+                            spotMessage.getSpotEmbed().replaceOptions("%creator%", creator);
+                            spotMessage.getSpotEmbed().replaceOptions("%category%", categoryLabel);
                             spotMessage.getSpotEmbed().replaceOptions("%date%", "<t:" + date + ">");
-                            spotMessage.replaceOptions("%url%", url);
+                            spotMessage.getSpotEmbed().replaceOptions("%url%", url);
                         }
                         spotMessage.sendMessage(dm).complete();
-                    } catch (Throwable ignored) {}
+                    } catch (Throwable ignored) {
+                    }
                 }
-            }
-            String creator;
-            try {
-                creator = this.manager.jda.getUserById(this.userID).getAsTag();
-            } catch (final Exception ex) {
-                creator = "Null (Member Left)?";
             }
             try {
                 TextChannel textChannel = manager.getJDA().getTextChannelById(Configuration.getConfig().getLong("settings.ticket.transcript-channel-id"));
-                SpotMessage spotMessage = new SpotMessage(Configuration.getLang().getSection("lang.transcript-sent"), null);
-                spotMessage.replaceOptions("%closed%", closed.getUser().getAsTag());
-                spotMessage.replaceOptions("%creator%", creator);
-                spotMessage.replaceOptions("%category%", this.getCategory().getLabel());
-                spotMessage.replaceOptions("%date%", "<t:" + date + ">");
-                spotMessage.replaceOptions("%url%", url);
-                if (spotMessage.hasEmbed()) {
-                    spotMessage.getSpotEmbed().replaceOptions("%closed%", creator);
-                    spotMessage.getSpotEmbed().replaceOptions("%creator%", manager.jda.getUserById(this.userID).getAsTag());
-                    spotMessage.getSpotEmbed().replaceOptions("%category%", this.getCategory().getLabel());
-                    spotMessage.getSpotEmbed().replaceOptions("%date%", "<t:" + date + ">");
+                if (textChannel != null) {
+                    SpotMessage spotMessage = new SpotMessage(Configuration.getLang().getSection("lang.transcript-sent"), null);
+                    spotMessage.replaceOptions("%closed%", closedTag);
+                    spotMessage.replaceOptions("%creator%", creator);
+                    spotMessage.replaceOptions("%category%", categoryLabel);
+                    spotMessage.replaceOptions("%date%", "<t:" + date + ">");
                     spotMessage.replaceOptions("%url%", url);
+                    if (spotMessage.hasEmbed()) {
+                        spotMessage.getSpotEmbed().replaceOptions("%closed%", closedTag);
+                        spotMessage.getSpotEmbed().replaceOptions("%creator%", creator);
+                        spotMessage.getSpotEmbed().replaceOptions("%category%", categoryLabel);
+                        spotMessage.getSpotEmbed().replaceOptions("%date%", "<t:" + date + ">");
+                        spotMessage.getSpotEmbed().replaceOptions("%url%", url);
+                    }
+                    spotMessage.sendMessage(textChannel).complete();
                 }
-                spotMessage.sendMessage(textChannel).complete();
             } catch (Throwable ex) {
                 ex.printStackTrace();
             }

@@ -5,11 +5,14 @@ import com.olziedev.olziecommand.framework.executor.SlashExecutor;
 import com.olziedev.spotbot.message.SpotMessage;
 import com.olziedev.spotbot.utils.Configuration;
 import de.leonhard.storage.sections.FlatFileSection;
+import net.dv8tion.jda.api.entities.Message;
 import net.dv8tion.jda.api.interactions.commands.OptionType;
 import net.dv8tion.jda.api.interactions.commands.build.OptionData;
 
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
 
 public class PurgeCommand extends SlashCommand {
 
@@ -41,17 +44,29 @@ public class PurgeCommand extends SlashCommand {
             return;
         }
         cmd.getChannel().getHistory().retrievePast((int) amount).queue(messages -> {
-            if (messages.size() == 1) {
-                messages.get(0).delete().queue();
-                return;
-            }
-            messages.removeIf(m -> m.getTimeCreated().isBefore(OffsetDateTime.now().minus(2, ChronoUnit.WEEKS)));
-            if (messages.isEmpty()) {
+            List<Message> deletable = new ArrayList<>(messages);
+            if (deletable.isEmpty()) {
                 new SpotMessage(Configuration.getLang().getSection("lang.purge-no-messages"), cmd).sendMessage().queue();
                 return;
             }
-            cmd.getChannel().deleteMessages(messages).queue();
-            new SpotMessage(Configuration.getLang().getSection("lang.purged-amount"), cmd).replaceOptions("%amount%", String.valueOf(amount)).sendMessage().queue();
+            if (deletable.size() == 1) {
+                cmd.getChannel().deleteMessageById(deletable.get(0).getIdLong()).queue(null, err -> {});
+                new SpotMessage(Configuration.getLang().getSection("lang.purged-amount"), cmd)
+                        .replaceOptions("%amount%", "1").sendMessage().queue();
+                return;
+            }
+            deletable.removeIf(m -> m.getTimeCreated().isBefore(OffsetDateTime.now().minus(2, ChronoUnit.WEEKS)));
+            if (deletable.isEmpty()) {
+                new SpotMessage(Configuration.getLang().getSection("lang.purge-no-messages"), cmd).sendMessage().queue();
+                return;
+            }
+            if (deletable.size() == 1) {
+                cmd.getChannel().deleteMessageById(deletable.get(0).getIdLong()).queue(null, err -> {});
+            } else {
+                cmd.getChannel().deleteMessages(deletable).queue(null, err -> {});
+            }
+            new SpotMessage(Configuration.getLang().getSection("lang.purged-amount"), cmd)
+                    .replaceOptions("%amount%", String.valueOf(deletable.size())).sendMessage().queue();
         });
     }
 }

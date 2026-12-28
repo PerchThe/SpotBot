@@ -6,6 +6,7 @@ import com.olziedev.spotbot.managers.DatabaseManager;
 import com.olziedev.spotbot.utils.Configuration;
 import com.olziedev.spotbot.utils.IgnValidator;
 import com.olziedev.spotbot.utils.PterodactylTagService;
+import com.olziedev.spotbot.utils.Utils;
 import net.dv8tion.jda.api.EmbedBuilder;
 import net.dv8tion.jda.api.JDA;
 import net.dv8tion.jda.api.Permission;
@@ -69,6 +70,12 @@ public class TagAddButtonEvent extends SpotEvent {
             return;
         }
 
+        if (PterodactylTagService.isOperationInProgress(pending.channelId, pending.ign)) {
+            event.reply("A tag operation is already in progress for this ticket/player. Please wait for it to finish.")
+                    .setEphemeral(true).queue();
+            return;
+        }
+
         final boolean requireVoucher = !isForceAdd;
         event.deferReply(false).queue(hook -> SpotBot.getExecutor().submit(() -> {
             try {
@@ -89,12 +96,19 @@ public class TagAddButtonEvent extends SpotEvent {
                 String body = result.wasUpdate
                         ? "Your custom tag has been updated on the server! Re-open **/tags** in-game to see the changes."
                         : "Your custom tag is now live on the server! You can equip it in-game using **/tags**.";
+                if (result.warning != null) {
+                    body += "\n\n**Staff Notice:** `custom.yml` was saved"
+                            + (result.wasUpdate ? "" : " and the voucher was consumed")
+                            + ", but a follow-up console command failed:\n`" + result.warning + "`";
+                }
 
                 EmbedBuilder done = new EmbedBuilder()
                         .setTitle(title)
                         .setDescription(body)
-                        .setColor(new Color(0x48AB76));
+                        .setColor(result.warning == null ? new Color(0x48AB76) : new Color(0xFFAA00));
                 hook.sendMessageEmbeds(done.build()).queue();
+            } catch (PterodactylTagService.OperationInProgressException inProgressEx) {
+                hook.sendMessage(inProgressEx.getMessage()).queue();
             } catch (PterodactylTagService.VoucherMissingException vex) {
                 EmbedBuilder missing = new EmbedBuilder()
                         .setTitle("Custom Tag Voucher Not Found")
@@ -106,9 +120,15 @@ public class TagAddButtonEvent extends SpotEvent {
                 hook.sendMessageEmbeds(missing.build())
                         .addActionRow(Button.secondary(PterodactylTagService.BUTTON_FORCE_PREFIX + pendingId, "Staff Override (No Voucher)"))
                         .queue();
+            } catch (PterodactylTagService.VoucherTimeoutException tex) {
+                EmbedBuilder timeoutEmbed = new EmbedBuilder()
+                        .setTitle("Voucher Verification Timed Out")
+                        .setDescription(tex.getMessage())
+                        .setColor(new Color(0xFFAA00));
+                hook.sendMessageEmbeds(timeoutEmbed.build()).queue();
             } catch (Exception ex) {
                 ex.printStackTrace();
-                hook.sendMessage("Failed to update tag on server: `" + ex.getMessage() + "`").queue();
+                hook.sendMessage("Failed to update tag on server (no voucher was lost): `" + ex.getMessage() + "`").queue();
             }
         }));
     }
@@ -138,9 +158,9 @@ public class TagAddButtonEvent extends SpotEvent {
 
                         Button mainBtn = (binding != null && binding.ign.equalsIgnoreCase(newIgn))
                                 ? Button.primary(PterodactylTagService.BUTTON_PREFIX + pendingId,
-                                        "Update Tag (" + newIgn + " • " + binding.displayKey + ")")
+                                        Utils.clampButtonLabel("Update Tag (" + newIgn + " • " + binding.displayKey + ")"))
                                 : Button.success(PterodactylTagService.BUTTON_PREFIX + pendingId,
-                                        "Add Tag to Server (" + newIgn + ")");
+                                        Utils.clampButtonLabel("Add Tag to Server (" + newIgn + ")"));
                         Button ignBtn = Button.secondary(PterodactylTagService.BUTTON_SET_IGN_PREFIX + pendingId, "Set IGN");
 
                         event.getMessage().editMessageComponents(ActionRow.of(mainBtn, ignBtn)).queue(null, err -> {});

@@ -9,7 +9,6 @@ import net.dv8tion.jda.api.entities.Guild;
 import net.dv8tion.jda.api.entities.Member;
 import net.dv8tion.jda.api.entities.User;
 
-import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.util.Date;
@@ -20,13 +19,13 @@ public class Punishment implements Comparable<Punishment> {
     private final long id;
     private long userID;
     private PunishmentType punishmentType;
-    private Long time;
-    private Integer timeFor;
+    private volatile Long time;
+    private Long timeFor;
     private Date timeOn;
     private String reason;
     private long executorID;
     private User user;
-    private boolean pending;
+    private volatile boolean pending;
 
     private final DatabaseManager manager;
 
@@ -35,22 +34,25 @@ public class Punishment implements Comparable<Punishment> {
         this.id = id;
 
         try {
-            Connection con = manager.getConnection();
-            PreparedStatement ps = con.prepareStatement("SELECT * FROM spot_punishments WHERE id = ?");
-            ps.setLong(1, this.id);
-            ResultSet result = ps.executeQuery();
-            while (result.next()) {
-                this.userID = result.getLong("user_id");
-                this.punishmentType = PunishmentType.valueOf(result.getString("type"));
-                this.pending = result.getBoolean("pending");
-                String time = result.getString("time");
-                this.time = time == null || pending ? null : Long.parseLong(time);
-                String timeFor = result.getString("time_for");
-                this.timeFor = timeFor == null ? null : Integer.parseInt(timeFor);
-                this.timeOn = new Date(result.getLong("time_on"));
-                this.reason = result.getString("reason");
-                this.executorID = result.getLong("executor");
-            }
+            manager.execute(con -> {
+                try (PreparedStatement ps = con.prepareStatement("SELECT * FROM spot_punishments WHERE id = ?")) {
+                    ps.setLong(1, this.id);
+                    try (ResultSet result = ps.executeQuery()) {
+                        while (result.next()) {
+                            this.userID = result.getLong("user_id");
+                            this.punishmentType = PunishmentType.valueOf(result.getString("type"));
+                            this.pending = result.getBoolean("pending");
+                            String timeStr = result.getString("time");
+                            this.time = timeStr == null || pending ? null : Long.parseLong(timeStr);
+                            String timeForStr = result.getString("time_for");
+                            this.timeFor = timeForStr == null ? null : Long.parseLong(timeForStr);
+                            this.timeOn = new Date(result.getLong("time_on"));
+                            this.reason = result.getString("reason");
+                            this.executorID = result.getLong("executor");
+                        }
+                    }
+                }
+            });
             SpotBot.getExecutor().schedule(this::updater, 500, TimeUnit.MILLISECONDS);
         } catch (Exception ex) {
             ex.printStackTrace();
@@ -77,7 +79,7 @@ public class Punishment implements Comparable<Punishment> {
         return this.time;
     }
 
-    public Integer getTimeFor() {
+    public Long getTimeFor() {
         return this.timeFor;
     }
 
@@ -114,46 +116,34 @@ public class Punishment implements Comparable<Punishment> {
     private void updater() {
         if (this.pending) return;
 
+        // Permanent punishments (or non-expiring punishments) have time == null and must NOT auto-expire.
         if (this.time == null) {
-            this.deletePunishment();
             return;
         }
 
+        final long scheduledEnd = this.time;
         this.getUser(user -> {
             SpotBot.getLogger().info("Proceeding punishment update on " + user.getAsTag());
             SpotTimer.schedule(() -> {
-                if (this.time == null) return;
+                if (this.time == null || this.time != scheduledEnd) return;
 
                 SpotBot.getLogger().info("Punishment expired on " + user.getAsTag());
 
                 this.executeAction(user);
-//                this.expire();
-                this.deletePunishment();
+                this.deletePunishment(false);
 
                 this.getExecutor(executor -> user.openPrivateChannel().queue(channel -> {
                     //TODO: send a message here in dms?
-//                    SimpleDateFormat sdf = new SimpleDateFormat("E, dd MMM yyyy hh:mm a '(GMT)'");
-//                    sdf.setTimeZone(TimeZone.getTimeZone(ZoneId.of("GMT", ZoneId.SHORT_IDS)));
-//
-//                    String punishString = this.punishmentType == PunishmentType.WARN ? "Warned" : "Muted";
-//                    EmbedBuilder eb = new EmbedBuilder()
-//                            .setTitle("Punishment Expired")
-//                            .setDescription("Your punishment has **EXPIRED** from **" + OlzieBot.getGuild().getName() + "**! To make sure you don't break the rules again, please read the rules <#568502018566520833>! Here is some information.")
-//                            .addField("**Information:**", "● Type: **" + this.punishmentType.getName() + "**\n● Reason: **" + (this.reason == null ? "N/A" : reason) + "**\n● Executor: **" + executor.getAsTag() + " (" + executor.getIdLong() + ")**\n● " + punishString + " for: **" + Utils.formatTime(this.timeFor) + "**\n● " + punishString + " on: **" + sdf.format(this.timeOn.getTime()) + "**", false)
-//                            .setColor(Color.RED)
-//                            .setTimestamp(Instant.now())
-//                            .setThumbnail(manager.getJDA().getSelfUser().getEffectiveAvatarUrl())
-//                            .setFooter("Made by " + OlzieBot.getOlzieUser().getAsTag(), OlzieBot.getOlzieUser().getEffectiveAvatarUrl());
-//                    channel.sendMessageEmbeds(eb.build()).queue(success -> {}, error -> {});
                 }, error -> {}));
-            }, new Date(this.time));
+            }, new Date(scheduledEnd));
         });
     }
 
     private void executeAction(User user) {
         SpotServer spotServer = SpotBot.getServer();
+        if (spotServer == null) return;
         Guild guild = spotServer.getGuild();
-        if (guild == null) return;
+        if (guild == null || punishmentType == null) return;
 
         switch (punishmentType) {
             case BAN:
@@ -161,9 +151,11 @@ public class Punishment implements Comparable<Punishment> {
                 break;
             case MUTE:
                 Member member = guild.getMemberById(user.getIdLong());
-                if (member == null) break;
+                if (member == null || spotServer.getMuteRole() == null) break;
 
                 guild.removeRoleFromMember(member, spotServer.getMuteRole()).queue(success -> {}, error -> {});
+                break;
+            default:
                 break;
         }
     }
@@ -172,11 +164,13 @@ public class Punishment implements Comparable<Punishment> {
         this.time = null;
 
         try {
-            Connection con = manager.getConnection();
-            PreparedStatement ps = con.prepareStatement("UPDATE spot_punishments SET time = ? WHERE id = ?");
-            ps.setString(1, this.time == null ? null : String.valueOf(this.time));
-            ps.setLong(2, this.id);
-            ps.executeUpdate();
+            manager.execute(con -> {
+                try (PreparedStatement ps = con.prepareStatement("UPDATE spot_punishments SET time = ? WHERE id = ?")) {
+                    ps.setString(1, null);
+                    ps.setLong(2, this.id);
+                    ps.executeUpdate();
+                }
+            });
         } catch (Exception ex) {
             ex.printStackTrace();
         }
@@ -185,36 +179,48 @@ public class Punishment implements Comparable<Punishment> {
     public void setPending(boolean pending) {
         this.pending = pending;
         try {
-            Connection con = manager.getConnection();
-
+            manager.execute(con -> {
+                if (!pending) {
+                    if (this.timeFor == null) this.time = null;
+                    else this.time = System.currentTimeMillis() + (this.timeFor * 1000L);
+                    try (PreparedStatement ps = con.prepareStatement("UPDATE spot_punishments SET time = ? WHERE id = ?")) {
+                        ps.setString(1, this.time == null ? null : String.valueOf(this.time));
+                        ps.setLong(2, this.id);
+                        ps.executeUpdate();
+                    }
+                }
+                try (PreparedStatement ps = con.prepareStatement("UPDATE spot_punishments SET pending = ? WHERE id = ?")) {
+                    ps.setBoolean(1, this.pending);
+                    ps.setLong(2, this.id);
+                    ps.executeUpdate();
+                }
+            });
             if (!pending) {
-                if (this.timeFor == null) this.time = null;
-                else this.time = new Date().getTime() + (this.timeFor * 1000);
-                PreparedStatement ps = con.prepareStatement("UPDATE spot_punishments SET time = ? WHERE id = ?");
-                ps.setString(1, this.time == null ? null : String.valueOf(this.time));
-                ps.setLong(2, this.id);
-                ps.executeUpdate();
                 this.updater();
             }
-            PreparedStatement ps = con.prepareStatement("UPDATE spot_punishments SET pending = ? WHERE id = ?");
-            ps.setBoolean(1, this.pending);
-            ps.setLong(2, this.id);
-            ps.executeUpdate();
         } catch (Exception ex) {
             ex.printStackTrace();
         }
     }
 
     public void deletePunishment() {
-        this.getUser(this::executeAction);
+        this.deletePunishment(true);
+    }
+
+    public void deletePunishment(boolean runRevertAction) {
+        if (runRevertAction) {
+            this.getUser(this::executeAction);
+        }
         this.manager.removePunishment(this);
         this.time = null;
 
         try {
-            Connection con = manager.getConnection();
-            PreparedStatement ps = con.prepareStatement("DELETE FROM spot_punishments WHERE id = ?");
-            ps.setLong(1, this.id);
-            ps.executeUpdate();
+            manager.execute(con -> {
+                try (PreparedStatement ps = con.prepareStatement("DELETE FROM spot_punishments WHERE id = ?")) {
+                    ps.setLong(1, this.id);
+                    ps.executeUpdate();
+                }
+            });
         } catch (Exception ex) {
             ex.printStackTrace();
         }
@@ -222,6 +228,6 @@ public class Punishment implements Comparable<Punishment> {
 
     @Override
     public int compareTo(Punishment punishment) {
-        return (int) (punishment.getID() - this.id);
+        return Long.compare(punishment.getID(), this.id);
     }
 }

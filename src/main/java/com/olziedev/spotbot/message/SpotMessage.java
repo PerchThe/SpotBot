@@ -1,6 +1,7 @@
 package com.olziedev.spotbot.message;
 
 import com.olziedev.olziecommand.framework.executor.SlashExecutor;
+import com.olziedev.spotbot.utils.Utils;
 import de.leonhard.storage.sections.FlatFileSection;
 import net.dv8tion.jda.api.EmbedBuilder;
 import net.dv8tion.jda.api.entities.*;
@@ -55,8 +56,8 @@ public class SpotMessage {
             buttons.add(Button.of(
                     button.getEnum("type", ButtonStyle.class),
                     button.getString("id"),
-                    button.getString("name"),
-                    button.getString("emoji").isEmpty()  ? null : Emoji.fromMarkdown(button.getString("emoji"))
+                    Utils.clampButtonLabel(button.getString("name")),
+                    button.getString("emoji").isEmpty() ? null : Emoji.fromMarkdown(button.getString("emoji"))
             ));
         }
         return buttons;
@@ -187,16 +188,19 @@ public class SpotMessage {
     }
 
     public SpotMessage replaceOptions(String placeholder, String value) {
-        this.content = this.content.replace(placeholder, value);
+        String safeVal = value == null ? "" : value;
+        if (this.content != null) {
+            this.content = this.content.replace(placeholder, safeVal);
+        }
         if (this.buttons.isEmpty()) return this;
 
         this.buttons = this.buttons.stream()
                 .map(x -> {
                     if (x.getUrl() == null) return x;
 
-                    return x.withUrl(x.getUrl().replace(placeholder, value));
+                    return x.withUrl(x.getUrl().replace(placeholder, safeVal));
                 })
-                .map(x -> x.withLabel(x.getLabel().replace(placeholder, value)))
+                .map(x -> x.withLabel(Utils.clampButtonLabel(x.getLabel().replace(placeholder, safeVal))))
                 .collect(Collectors.toList());
         return this;
     }

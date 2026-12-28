@@ -8,8 +8,11 @@ import com.olziedev.spotbot.server.punishment.Punishment;
 import com.olziedev.spotbot.server.punishment.PunishmentType;
 import com.olziedev.spotbot.utils.Configuration;
 import de.leonhard.storage.sections.FlatFileSection;
+import net.dv8tion.jda.api.interactions.commands.OptionMapping;
 import net.dv8tion.jda.api.interactions.commands.OptionType;
 import net.dv8tion.jda.api.interactions.commands.build.OptionData;
+
+import java.math.BigDecimal;
 
 public class UnbanCommand extends SlashCommand {
 
@@ -35,10 +38,31 @@ public class UnbanCommand extends SlashCommand {
 
     @Override
     public void onExecute(SlashExecutor cmd) {
-        String memberID = cmd.getOption("user").getAsString();
+        String configuredName = commands.getString("options.user.name");
+        OptionMapping opt = (configuredName != null && !configuredName.isEmpty()) ? cmd.getOption(configuredName) : null;
+        if (opt == null) opt = cmd.getOption("userid");
+        if (opt == null) opt = cmd.getOption("user");
+        if (opt == null) {
+            new SpotMessage(Configuration.getLang().getSection("lang.cannot-unban-member"), cmd).sendMessage().queue();
+            return;
+        }
+        String rawId = opt.getAsString().trim().replaceAll("^<@!?|>$", "");
+        long parsedUserId;
+        try {
+            if (rawId.contains(".") || rawId.contains("e") || rawId.contains("E")) {
+                parsedUserId = new BigDecimal(rawId).longValueExact();
+            } else {
+                parsedUserId = Long.parseLong(rawId);
+            }
+        } catch (Exception ex) {
+            new SpotMessage(Configuration.getLang().getSection("lang.cannot-unban-member"), cmd).sendMessage().queue();
+            return;
+        }
+        String memberID = String.valueOf(parsedUserId);
         cmd.getGuild().unban(memberID).queue(success -> {
-            SpotBot.getDatabaseManager().getPunishments(Long.parseLong(memberID))
-                    .stream().filter(x -> x.getPunishmentType() == PunishmentType.BAN).findFirst().ifPresent(Punishment::deletePunishment);
+            SpotBot.getDatabaseManager().getPunishments(parsedUserId)
+                    .stream().filter(x -> x.getPunishmentType() == PunishmentType.BAN)
+                    .forEach(p -> p.deletePunishment(false));
 
             new SpotMessage(Configuration.getLang().getSection("lang.unbanned-member"), cmd).sendMessage().queue();
         }, error -> {

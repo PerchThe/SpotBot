@@ -48,12 +48,17 @@ public class RegexEvent extends SpotEvent {
     }
 
     private void event(Member member, Message message, TextChannel channel, SlashExecutor cmd) {
+        if (member == null || member.getUser().isBot()) return;
         String content = message.getContentRaw();
         for (Map.Entry<Pattern, PunishmentCreator> pattern : regex.entrySet()) {
             Matcher matches = pattern.getKey().matcher(content);
             if (!matches.find()) continue;
 
-            pattern.getValue().create(member.getIdLong(), cmd, false, x -> message.delete().queue());
+            if (cmd != null) {
+                pattern.getValue().create(member.getIdLong(), cmd, false, x -> message.delete().queue(null, err -> {}));
+            } else {
+                pattern.getValue().create(member.getIdLong(), channel, false, x -> message.delete().queue(null, err -> {}));
+            }
             return;
         }
     }

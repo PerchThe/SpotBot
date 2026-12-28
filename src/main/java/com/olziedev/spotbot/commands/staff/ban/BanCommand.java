@@ -40,21 +40,22 @@ public class BanCommand extends SlashCommand {
 
     @Override
     public void onExecute(SlashExecutor cmd) {
-        Member member = cmd.getOption("user").getAsMember();
+        OptionMapping userOpt = cmd.getOption("user");
+        Member member = userOpt == null ? null : userOpt.getAsMember();
         if (member == null) {
             new SpotMessage(Configuration.getLang().getSection("lang.member-not-found"), cmd).sendMessage().queue();
             return;
         }
         OptionMapping time = cmd.getOption("time");
-        Integer parsedTime = time == null ? null : Utils.parseShortTime(time.getAsString());
-        new PunishmentCreator(PunishmentType.BAN, parsedTime == null || parsedTime == -1 ? null : (long) parsedTime, cmd.getOption("reason") == null ? null : cmd.getOption("reason").getAsString())
+        Long parsedTime = time == null ? null : Utils.parseShortTime(time.getAsString());
+        new PunishmentCreator(PunishmentType.BAN, parsedTime == null || parsedTime <= 0 ? null : parsedTime, cmd.getOption("reason") == null ? null : cmd.getOption("reason").getAsString())
                 .create(member.getIdLong(), cmd, false, ban -> {
                     new ActionLog(member, cmd.getMember(), "● Action: **Member Banned**\n● Reason: **" + (ban.getReason() == null ? "N/A" : ban.getReason()) + "**\n Time: **" + (ban.getTimeFor() == null ? "Forever" : Utils.formatTime(ban.getTimeFor())) + "**", Color.ORANGE);
                     SpotMessage spotMessage = new SpotMessage(Configuration.getLang().getSection("lang.punishment-created" + (ban.getTimeFor() == null ? "" : "-time") + (ban.getReason() == null ? "" : "-reason")), cmd);
                     spotMessage.replaceOptions("%member%", member.getAsMention());
                     spotMessage.replaceOptions("%punishment%", ban.getPunishmentType().getOtherName().toLowerCase());
                     spotMessage.replaceOptions("%reason%", ban.getReason() == null ? "N/A" : ban.getReason());
-                    spotMessage.replaceOptions("%time%", ban.getTime() == null ? "N/A" : Utils.formatTime(ban.getTimeFor()));
+                    spotMessage.replaceOptions("%time%", ban.getTimeFor() == null ? "N/A" : Utils.formatTime(ban.getTimeFor()));
                     spotMessage.sendMessage().queue();
                 });
     }

@@ -6,7 +6,10 @@ import com.olziedev.spotbot.utils.Configuration;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.Random;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 public class TicketTranscript {
@@ -22,36 +25,73 @@ public class TicketTranscript {
     }
 
     public void createTranscript(Consumer<String> callback) {
-        try {
-            String fileName = this.id + ".html";
-            File file = new File(SpotBot.getDataFolder(), "transcripts");
+        SpotBot.getExecutor().submit(() -> {
+            Process process = null;
             try {
-                Process process = Runtime.getRuntime().exec("/usr/bin/dotnet DiscordChatExporter.Cli.dll export --token " + SpotBot.getJDA().getToken().substring(4) + " --channel " + this.ticket.getID() + " --output " + fileName, null, file);
-                BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    SpotBot.getLogger().info("Transcript log: " + line);
-                    if (line.contains("Exported failed")) {
-                        if (callback != null) callback.accept(null);
-                        process.destroy();
-                        return;
-                    }
-                    if (!line.contains("Successfully exported")) continue;
-                    process.destroy();
-                    File localFile = new File(Configuration.getConfig().getString("settings.ticket.local-html") + "/" + ticket.getUserID() + "/" + fileName);
-                    if (!localFile.getParentFile().exists()) {
-                        localFile.getParentFile().mkdirs();
-                    }
-                    System.out.println(new File(file, fileName).renameTo(localFile));
+                String fileName = this.id + ".html";
+                File dir = new File(SpotBot.getDataFolder(), "transcripts");
+                String rawToken = SpotBot.getJDA().getToken();
+                String token = rawToken.startsWith("Bot ") ? rawToken.substring(4) : rawToken;
 
-                    if (callback != null) callback.accept(this.path);
+                ProcessBuilder pb = new ProcessBuilder(
+                        "/usr/bin/dotnet",
+                        "DiscordChatExporter.Cli.dll",
+                        "export",
+                        "--token", token,
+                        "--channel", String.valueOf(this.ticket.getID()),
+                        "--output", fileName
+                );
+                pb.directory(dir);
+                pb.redirectErrorStream(true);
+                process = pb.start();
+
+                boolean exported = false;
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        SpotBot.getLogger().info("Transcript log: " + line);
+                        if (line.contains("Export failed") || line.contains("Exported failed")) {
+                            if (callback != null) callback.accept(null);
+                            return;
+                        }
+                        if (line.contains("Successfully exported")) {
+                            exported = true;
+                            break;
+                        }
+                    }
+                }
+
+                process.waitFor(2, TimeUnit.MINUTES);
+                File exportedFile = new File(dir, fileName);
+                if (!exported && !exportedFile.exists()) {
+                    if (callback != null) callback.accept(null);
                     return;
                 }
+
+                File localFile = new File(Configuration.getConfig().getString("settings.ticket.local-html") + "/" + ticket.getUserID() + "/" + fileName);
+                if (!localFile.getParentFile().exists()) {
+                    localFile.getParentFile().mkdirs();
+                }
+                if (exportedFile.exists()) {
+                    try {
+                        Files.move(exportedFile.toPath(), localFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                    } catch (Exception moveEx) {
+                        if (!exportedFile.renameTo(localFile)) {
+                            Files.copy(exportedFile.toPath(), localFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                            exportedFile.delete();
+                        }
+                    }
+                }
+
+                if (callback != null) callback.accept(this.path);
             } catch (Exception ex) {
                 ex.printStackTrace();
+                if (callback != null) callback.accept(null);
+            } finally {
+                if (process != null && process.isAlive()) {
+                    process.destroyForcibly();
+                }
             }
-        } catch (Exception ex) {
-            ex.printStackTrace();
-        }
+        });
     }
 }

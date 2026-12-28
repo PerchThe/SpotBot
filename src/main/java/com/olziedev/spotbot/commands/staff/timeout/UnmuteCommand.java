@@ -9,6 +9,8 @@ import com.olziedev.spotbot.server.punishment.PunishmentType;
 import com.olziedev.spotbot.utils.Configuration;
 import de.leonhard.storage.sections.FlatFileSection;
 import net.dv8tion.jda.api.entities.Member;
+import net.dv8tion.jda.api.entities.Role;
+import net.dv8tion.jda.api.interactions.commands.OptionMapping;
 import net.dv8tion.jda.api.interactions.commands.OptionType;
 import net.dv8tion.jda.api.interactions.commands.build.OptionData;
 
@@ -36,8 +38,20 @@ public class UnmuteCommand extends SlashCommand {
 
     @Override
     public void onExecute(SlashExecutor cmd) {
-        String memberID = cmd.getOption("user").getAsString();
-        Punishment punishment = SpotBot.getDatabaseManager().getPunishments(Long.parseLong(memberID))
+        OptionMapping userOpt = cmd.getOption("user");
+        if (userOpt == null) {
+            new SpotMessage(Configuration.getLang().getSection("lang.member-not-found"), cmd).sendMessage().queue();
+            return;
+        }
+        String memberID = userOpt.getAsString();
+        long parsedId;
+        try {
+            parsedId = Long.parseLong(memberID);
+        } catch (NumberFormatException ex) {
+            new SpotMessage(Configuration.getLang().getSection("lang.member-not-found"), cmd).sendMessage().queue();
+            return;
+        }
+        Punishment punishment = SpotBot.getDatabaseManager().getPunishments(parsedId)
                 .stream().filter(x -> x.getPunishmentType() == PunishmentType.MUTE).findFirst().orElse(null);
         if (punishment != null) {
             new SpotMessage(Configuration.getLang().getSection("lang.unmuted-member"), cmd).sendMessage().queue();
@@ -49,11 +63,12 @@ public class UnmuteCommand extends SlashCommand {
             new SpotMessage(Configuration.getLang().getSection("lang.member-not-found"), cmd).sendMessage().queue();
             return;
         }
-        if (!member.getRoles().contains(SpotBot.getServer().getMuteRole())) {
+        Role muteRole = SpotBot.getServer() == null ? null : SpotBot.getServer().getMuteRole();
+        if (muteRole == null || !member.getRoles().contains(muteRole)) {
             new SpotMessage(Configuration.getLang().getSection("lang.cannot-unmute-member"), cmd).sendMessage().queue();
             return;
         }
-        cmd.getGuild().removeRoleFromMember(member, SpotBot.getServer().getMuteRole()).queue();
+        cmd.getGuild().removeRoleFromMember(member, muteRole).queue();
         new SpotMessage(Configuration.getLang().getSection("lang.unmuted-member"), cmd).sendMessage().queue();
     }
 }

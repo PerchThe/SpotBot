@@ -7,6 +7,7 @@ import com.olziedev.spotbot.server.ticket.Ticket;
 import com.olziedev.spotbot.server.ticket.TicketCreator;
 import com.olziedev.spotbot.utils.MinecraftTagRenderer;
 import com.olziedev.spotbot.utils.PterodactylTagService;
+import com.olziedev.spotbot.utils.Utils;
 import net.dv8tion.jda.api.EmbedBuilder;
 import net.dv8tion.jda.api.JDA;
 import net.dv8tion.jda.api.entities.Message;
@@ -73,9 +74,9 @@ public class TagPreviewEvent extends SpotEvent {
                         String pendingId = PterodactylTagService.registerPending(tag, effectiveIgn, channel.getIdLong());
                         Button mainBtn = (binding != null)
                                 ? Button.primary(PterodactylTagService.BUTTON_PREFIX + pendingId,
-                                        "Update Tag (" + binding.ign + " • " + binding.displayKey + ")")
+                                        Utils.clampButtonLabel("Update Tag (" + binding.ign + " • " + binding.displayKey + ")"))
                                 : Button.success(PterodactylTagService.BUTTON_PREFIX + pendingId,
-                                        "Add Tag to Server (" + effectiveIgn + ")");
+                                        Utils.clampButtonLabel("Add Tag to Server (" + effectiveIgn + ")"));
                         Button ignBtn = Button.secondary(PterodactylTagService.BUTTON_SET_IGN_PREFIX + pendingId, "Set IGN");
                         action = action.setActionRows(ActionRow.of(mainBtn, ignBtn));
                     }

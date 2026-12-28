@@ -63,18 +63,19 @@ public class SpotEmbed {
     }
 
     public void replaceOptions(String placeholder, String value) {
+        String safeVal = value == null ? "" : value;
         MessageEmbed oldEmbed = this.embedBuilder.build();
-        this.embedBuilder.setTitle(oldEmbed.getTitle() == null ? null : oldEmbed.getTitle().replace(placeholder, value));
-        this.embedBuilder.setDescription(oldEmbed.getDescription() == null ? null : oldEmbed.getDescription().replace(placeholder, value));
-        this.embedBuilder.setFooter(oldEmbed.getFooter() == null ? null : oldEmbed.getFooter().getText().replace(placeholder, value), oldEmbed.getFooter() == null ? null : oldEmbed.getFooter().getIconUrl());
-        this.embedBuilder.setAuthor(oldEmbed.getAuthor() == null ? null : oldEmbed.getAuthor().getName().replace(placeholder, value), oldEmbed.getAuthor() == null ? null : oldEmbed.getAuthor().getUrl(), oldEmbed.getAuthor() == null ? null : oldEmbed.getAuthor().getIconUrl());
+        this.embedBuilder.setTitle(oldEmbed.getTitle() == null ? null : oldEmbed.getTitle().replace(placeholder, safeVal));
+        this.embedBuilder.setDescription(oldEmbed.getDescription() == null ? null : oldEmbed.getDescription().replace(placeholder, safeVal));
+        this.embedBuilder.setFooter(oldEmbed.getFooter() == null || oldEmbed.getFooter().getText() == null ? null : oldEmbed.getFooter().getText().replace(placeholder, safeVal), oldEmbed.getFooter() == null ? null : oldEmbed.getFooter().getIconUrl());
+        this.embedBuilder.setAuthor(oldEmbed.getAuthor() == null || oldEmbed.getAuthor().getName() == null ? null : oldEmbed.getAuthor().getName().replace(placeholder, safeVal), oldEmbed.getAuthor() == null ? null : oldEmbed.getAuthor().getUrl(), oldEmbed.getAuthor() == null ? null : oldEmbed.getAuthor().getIconUrl());
 
         List<MessageEmbed.Field> fields = this.embedBuilder.getFields();
         for (int i = 0; i < fields.size(); i++) {
             MessageEmbed.Field field = fields.get(i);
             fields.set(i, new MessageEmbed.Field(
-                    field.getName().replace(placeholder, value),
-                    field.getValue().replace(placeholder, value),
+                    field.getName() == null ? "" : field.getName().replace(placeholder, safeVal),
+                    field.getValue() == null ? "" : field.getValue().replace(placeholder, safeVal),
                     field.isInline())
             );
         }

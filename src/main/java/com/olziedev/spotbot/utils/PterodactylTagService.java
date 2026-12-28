@@ -10,20 +10,22 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Handles adding and updating custom tags directly in PerchTags/categories/custom.yml on the Minecraft server
- * via the Bloom.host (Pterodactyl) Client API, granting LuckPerms permissions, and reloading PerchTags.
+ * Handles adding and updating custom tags directly in EvergreenTags/PerchTags categories/custom.yml on the Minecraft server
+ * via the Bloom.host (Pterodactyl) Client API, granting LuckPerms permissions, and reloading tags.
  * Tracks which specific display key (display, display1, display2, ...) belongs to each ticket channel in SQLite
  * so players with multiple custom tags only edit the tag belonging to the current ticket.
  */
@@ -36,11 +38,14 @@ public final class PterodactylTagService {
             "/plugins/EvergreenTags/categories/custom.yml",
             "/plugins/PerchTags/categories/custom.yml"
     };
-    private static final String[] VOUCHER_RESULT_PATHS = {
-            "/plugins/EvergreenTags/voucher_result.txt",
-            "/plugins/PerchTags/voucher_result.txt"
+    private static final String[] PLUGIN_DATA_DIRS = {
+            "/plugins/EvergreenTags",
+            "/plugins/PerchTags"
     };
     private static final Map<String, PendingTag> PENDING = new ConcurrentHashMap<>();
+    private static final Set<Long> IN_FLIGHT_CHANNELS = ConcurrentHashMap.newKeySet();
+    private static final Set<String> IN_FLIGHT_PLAYERS = ConcurrentHashMap.newKeySet();
+    private static final ReentrantLock GLOBAL_TAG_LOCK = new ReentrantLock(true);
 
     private PterodactylTagService() {
     }
@@ -50,6 +55,17 @@ public final class PterodactylTagService {
         String serverId = Configuration.getConfig().getString("settings.pterodactyl.server-id");
         return apiKey != null && !apiKey.trim().isEmpty()
                 && serverId != null && !serverId.trim().isEmpty();
+    }
+
+    public static boolean isOperationInProgress(long channelId, String ign) {
+        if (IN_FLIGHT_CHANNELS.contains(channelId)) return true;
+        String key = normalizeLockKey(ign);
+        return !key.isEmpty() && IN_FLIGHT_PLAYERS.contains(key);
+    }
+
+    private static String normalizeLockKey(String ign) {
+        String clean = sanitizeIgn(ign);
+        return clean.toLowerCase(Locale.ROOT);
     }
 
     public static String registerPending(String rawTag, String ign, long channelId) {
@@ -78,15 +94,17 @@ public final class PterodactylTagService {
 
     public static TicketTagBinding getTicketTagBinding(long channelId) {
         try {
-            Connection con = SpotBot.getDatabaseManager().getConnection();
-            try (PreparedStatement ps = con.prepareStatement("SELECT ign, display_key FROM spot_ticket_tags WHERE channel_id = ?")) {
-                ps.setLong(1, channelId);
-                try (ResultSet rs = ps.executeQuery()) {
-                    if (rs.next()) {
-                        return new TicketTagBinding(channelId, rs.getString("ign"), rs.getString("display_key"));
+            return SpotBot.getDatabaseManager().query(con -> {
+                try (PreparedStatement ps = con.prepareStatement("SELECT ign, display_key FROM spot_ticket_tags WHERE channel_id = ?")) {
+                    ps.setLong(1, channelId);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (rs.next()) {
+                            return new TicketTagBinding(channelId, rs.getString("ign"), rs.getString("display_key"));
+                        }
                     }
                 }
-            }
+                return null;
+            });
         } catch (Exception ex) {
             ex.printStackTrace();
         }
@@ -95,23 +113,29 @@ public final class PterodactylTagService {
 
     public static void saveTicketTagBinding(long channelId, String ign, String displayKey) {
         try {
-            Connection con = SpotBot.getDatabaseManager().getConnection();
-            try (PreparedStatement ps = con.prepareStatement(
-                    "INSERT INTO spot_ticket_tags(channel_id, ign, display_key) VALUES(?, ?, ?) " +
-                            "ON CONFLICT(channel_id) DO UPDATE SET ign = excluded.ign, display_key = excluded.display_key")) {
-                ps.setLong(1, channelId);
-                ps.setString(2, ign);
-                ps.setString(3, displayKey);
-                ps.executeUpdate();
-            }
+            SpotBot.getDatabaseManager().execute(con -> {
+                try (PreparedStatement ps = con.prepareStatement(
+                        "INSERT INTO spot_ticket_tags(channel_id, ign, display_key) VALUES(?, ?, ?) " +
+                                "ON CONFLICT(channel_id) DO UPDATE SET ign = excluded.ign, display_key = excluded.display_key")) {
+                    ps.setLong(1, channelId);
+                    ps.setString(2, ign);
+                    ps.setString(3, displayKey);
+                    ps.executeUpdate();
+                }
+            });
         } catch (Exception ex) {
             ex.printStackTrace();
         }
     }
 
     /**
-     * Adds a new custom tag for this ticket (verifying & consuming a Custom Tag Voucher first unless requireVoucher=false),
-     * OR updates the exact displayKey already created by this ticket without consuming another voucher.
+     * Atomically adds or updates a custom tag for this ticket:
+     * 1. Acquires per-ticket & per-player locks (preventing double-click / concurrent double-consumption)
+     *    and a global lock serializing custom.yml read-modify-write and voucher checks.
+     * 2. Reads & validates custom.yml FIRST (confirming API connectivity & valid 'tags:' YAML structure).
+     * 3. Inserts the player entry cleanly INSIDE the 'tags:' YAML section and writes custom.yml BEFORE touching any voucher.
+     * 4. Only AFTER custom.yml write succeeds, consumes the Custom Tag Voucher (rolling back custom.yml if missing/failed).
+     * 5. Saves the ticket binding, grants the LuckPerms permission, and reloads tags.
      */
     public static AddResult upsertCustomTag(long channelId, String requestedIgn, String rawTag, boolean requireVoucher) throws Exception {
         String baseUrl = Configuration.getConfig().getString("settings.pterodactyl.url");
@@ -122,72 +146,157 @@ public final class PterodactylTagService {
         String serverId = Configuration.getConfig().getString("settings.pterodactyl.server-id").trim();
         String apiKey = Configuration.getConfig().getString("settings.pterodactyl.api-key").trim();
 
-        TicketTagBinding existingBinding = getTicketTagBinding(channelId);
+        TicketTagBinding preBinding = getTicketTagBinding(channelId);
         String cleanIgn = sanitizeIgn(requestedIgn);
-        if (cleanIgn.isEmpty() && existingBinding != null) {
-            cleanIgn = existingBinding.ign;
+        if (cleanIgn.isEmpty() && preBinding != null) {
+            cleanIgn = preBinding.ign;
         }
         if (cleanIgn.isEmpty()) {
             throw new IllegalArgumentException("Could not determine a valid Minecraft IGN. Use 'Set IGN' first.");
         }
 
-        // If this ticket already created a specific displayKey for this player, update ONLY that key in-place (no new voucher)!
-        String targetDisplayKey = (existingBinding != null && existingBinding.ign.equalsIgnoreCase(cleanIgn))
-                ? existingBinding.displayKey
-                : null;
-
-        // For brand-new tags, verify and consume a Custom Tag Voucher via PerchTags (online + offline OpenInv) first!
-        if (targetDisplayKey == null && requireVoucher) {
-            VoucherCheckResult check = verifyAndConsumeVoucher(baseUrl, serverId, apiKey, cleanIgn);
-            if (!check.success) {
-                throw new VoucherMissingException(check.detail);
-            }
+        String playerLockKey = cleanIgn.toLowerCase(Locale.ROOT);
+        if (!IN_FLIGHT_CHANNELS.add(channelId)) {
+            throw new OperationInProgressException("A tag operation is already in progress for this ticket. Please wait for it to finish.");
+        }
+        if (!IN_FLIGHT_PLAYERS.add(playerLockKey)) {
+            IN_FLIGHT_CHANNELS.remove(channelId);
+            throw new OperationInProgressException("A tag operation is already in progress for **" + cleanIgn + "**. Please wait for it to finish.");
         }
 
-        String cleanTag = rawTag.replace("\r", "").replace("\n", " ").trim();
-        String yamlTag = cleanTag.replace("\\", "\\\\").replace("\"", "\\\"");
-
-        String resolvedCustomTagsPath = null;
-        String existingYaml = null;
-        Exception lastReadErr = null;
-        for (String candidatePath : CUSTOM_TAGS_PATHS) {
+        try {
+            GLOBAL_TAG_LOCK.lock();
             try {
-                String encoded = URLEncoder.encode(candidatePath, "UTF-8");
-                existingYaml = httpRequest(baseUrl + "/servers/" + serverId + "/files/contents?file=" + encoded,
-                        "GET", apiKey, null, null);
-                resolvedCustomTagsPath = candidatePath;
-                break;
-            } catch (Exception ex) {
-                lastReadErr = ex;
+                // Re-read binding under lock in case a previous operation just finished.
+                TicketTagBinding existingBinding = getTicketTagBinding(channelId);
+                String targetDisplayKey = (existingBinding != null && existingBinding.ign.equalsIgnoreCase(cleanIgn))
+                        ? existingBinding.displayKey
+                        : null;
+
+                String cleanTag = rawTag.replace("\r", "").replace("\n", " ").trim();
+                String yamlTag = cleanTag.replace("\\", "\\\\").replace("\"", "\\\"");
+
+                // 1. Read & validate custom.yml FIRST (before touching any voucher!)
+                String resolvedCustomTagsPath = null;
+                String existingYaml = null;
+                Exception lastReadErr = null;
+                for (String candidatePath : CUSTOM_TAGS_PATHS) {
+                    try {
+                        String encoded = URLEncoder.encode(candidatePath, "UTF-8");
+                        existingYaml = httpRequest(baseUrl + "/servers/" + serverId + "/files/contents?file=" + encoded,
+                                "GET", apiKey, null, null);
+                        resolvedCustomTagsPath = candidatePath;
+                        break;
+                    } catch (Exception ex) {
+                        lastReadErr = ex;
+                    }
+                }
+                if (existingYaml == null || resolvedCustomTagsPath == null) {
+                    throw new RuntimeException(
+                            "Could not read custom.yml from server (no voucher was touched): "
+                                    + (lastReadErr != null ? lastReadErr.getMessage() : "File not found in EvergreenTags or PerchTags"),
+                            lastReadErr
+                    );
+                }
+
+                // 2. Compute and validate updated YAML (inserting cleanly INSIDE the top-level 'tags:' section)
+                InsertResult result = upsertInCustomYml(existingYaml, cleanIgn, targetDisplayKey, yamlTag);
+
+                // 3. Write updated custom.yml BEFORE consuming the voucher!
+                //    Note: tags reload has NOT been called yet, and GLOBAL_TAG_LOCK prevents any concurrent readers.
+                String encodedFile = URLEncoder.encode(resolvedCustomTagsPath, "UTF-8");
+                try {
+                    httpRequest(baseUrl + "/servers/" + serverId + "/files/write?file=" + encodedFile,
+                            "POST", apiKey, "text/plain; charset=utf-8", result.updatedYaml);
+                } catch (Exception writeEx) {
+                    throw new RuntimeException(
+                            "Failed to write custom.yml (no voucher was touched): " + writeEx.getMessage(),
+                            writeEx
+                    );
+                }
+
+                // 4. Only AFTER custom.yml write succeeds, consume the Custom Tag Voucher for brand-new tags.
+                //    If voucher check fails or times out, roll back custom.yml immediately so nothing is left dirty!
+                if (targetDisplayKey == null && requireVoucher) {
+                    VoucherCheckResult check;
+                    try {
+                        check = verifyAndConsumeVoucher(baseUrl, serverId, apiKey, cleanIgn);
+                    } catch (Exception voucherEx) {
+                        rollbackCustomYml(baseUrl, serverId, apiKey, encodedFile, existingYaml);
+                        throw new RuntimeException(
+                                "Failed to verify Custom Tag Voucher (custom.yml was rolled back): " + voucherEx.getMessage(),
+                                voucherEx
+                        );
+                    }
+                    if (!check.success) {
+                        rollbackCustomYml(baseUrl, serverId, apiKey, encodedFile, existingYaml);
+                        if (check.timedOut) {
+                            throw new VoucherTimeoutException(check.detail);
+                        }
+                        throw new VoucherMissingException(check.detail);
+                    }
+                }
+
+                // 5. Save/update binding so future edits in this ticket modify this exact slot
+                saveTicketTagBinding(channelId, result.resolvedIgn, result.displayKey);
+
+                // 6. Grant LuckPerms permission and reload tags
+                StringBuilder postWarnings = new StringBuilder();
+                try {
+                    sendConsoleCommand(baseUrl, serverId, apiKey, "lp user " + result.resolvedIgn + " permission set custom." + result.resolvedIgn);
+                } catch (Exception ex) {
+                    postWarnings.append("LuckPerms command failed (`lp user ").append(result.resolvedIgn)
+                            .append(" permission set custom.").append(result.resolvedIgn).append("`): ").append(ex.getMessage());
+                }
+                try {
+                    sendConsoleCommand(baseUrl, serverId, apiKey, "tags reload");
+                } catch (Exception ex) {
+                    if (postWarnings.length() > 0) postWarnings.append("\n");
+                    postWarnings.append("Reload command failed (`/tags reload`): ").append(ex.getMessage());
+                }
+
+                return new AddResult(
+                        result.resolvedIgn,
+                        "custom." + result.resolvedIgn,
+                        result.displayKey,
+                        result.wasUpdate,
+                        postWarnings.length() == 0 ? null : postWarnings.toString()
+                );
+            } finally {
+                GLOBAL_TAG_LOCK.unlock();
             }
+        } finally {
+            IN_FLIGHT_PLAYERS.remove(playerLockKey);
+            IN_FLIGHT_CHANNELS.remove(channelId);
         }
-        if (existingYaml == null || resolvedCustomTagsPath == null) {
-            throw lastReadErr != null ? lastReadErr : new RuntimeException("Could not find custom.yml in EvergreenTags or PerchTags.");
+    }
+
+    private static void rollbackCustomYml(String baseUrl, String serverId, String apiKey, String encodedFile, String originalYaml) {
+        try {
+            httpRequest(baseUrl + "/servers/" + serverId + "/files/write?file=" + encodedFile,
+                    "POST", apiKey, "text/plain; charset=utf-8", originalYaml);
+        } catch (Exception rollbackEx) {
+            SpotBot.getLogger().error("CRITICAL: Failed to roll back custom.yml after voucher failure: " + rollbackEx.getMessage());
+            rollbackEx.printStackTrace();
         }
-
-        InsertResult result = upsertInCustomYml(existingYaml, cleanIgn, targetDisplayKey, yamlTag);
-
-        String encodedFile = URLEncoder.encode(resolvedCustomTagsPath, "UTF-8");
-        httpRequest(baseUrl + "/servers/" + serverId + "/files/write?file=" + encodedFile,
-                "POST", apiKey, "text/plain; charset=utf-8", result.updatedYaml);
-
-        // Save/update binding so future edits in this ticket modify this exact slot
-        saveTicketTagBinding(channelId, result.resolvedIgn, result.displayKey);
-
-        // Grant LuckPerms permission and reload PerchTags internally
-        sendConsoleCommand(baseUrl, serverId, apiKey, "lp user " + result.resolvedIgn + " permission set custom." + result.resolvedIgn);
-        sendConsoleCommand(baseUrl, serverId, apiKey, "tags reload");
-
-        return new AddResult(result.resolvedIgn, "custom." + result.resolvedIgn, result.displayKey, result.wasUpdate);
     }
 
     private static VoucherCheckResult verifyAndConsumeVoucher(String baseUrl, String serverId, String apiKey, String ign) throws Exception {
-        String reqId = UUID.randomUUID().toString().substring(0, 10);
+        // Called under GLOBAL_TAG_LOCK so no two voucher checks can ever collide on voucher_result.txt.
+        // Also checks per-request unique result files (voucher_result_<reqId>.txt) for forward compatibility.
+        String reqId = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         sendConsoleCommand(baseUrl, serverId, apiKey, "tags takevoucher " + ign + " " + reqId);
 
-        for (int attempt = 0; attempt < 12; attempt++) {
+        List<String> candidatePaths = new ArrayList<>();
+        for (String dir : PLUGIN_DATA_DIRS) {
+            candidatePaths.add(dir + "/voucher_result_" + reqId + ".txt");
+            candidatePaths.add(dir + "/voucher_result.txt");
+        }
+
+        // Poll up to 12 seconds (30 * 400ms) so momentary server lag never causes false timeouts.
+        for (int attempt = 0; attempt < 30; attempt++) {
             Thread.sleep(400);
-            for (String candidatePath : VOUCHER_RESULT_PATHS) {
+            for (String candidatePath : candidatePaths) {
                 try {
                     String encodedResult = URLEncoder.encode(candidatePath, "UTF-8");
                     String url = baseUrl + "/servers/" + serverId + "/files/contents?file=" + encodedResult;
@@ -197,14 +306,18 @@ public final class PterodactylTagService {
                         int sep = rest.indexOf(':');
                         String status = sep >= 0 ? rest.substring(0, sep) : rest;
                         String detail = sep >= 0 ? rest.substring(sep + 1) : "";
-                        return new VoucherCheckResult("OK".equalsIgnoreCase(status), detail);
+                        return new VoucherCheckResult("OK".equalsIgnoreCase(status), false, detail);
                     }
                 } catch (Exception ignored) {
                     // File may not exist yet on first poll or plugin folder not migrated yet
                 }
             }
         }
-        return new VoucherCheckResult(false, "Timed out verifying Custom Tag Voucher for " + ign + " on the server.");
+        return new VoucherCheckResult(
+                false,
+                true,
+                "Timed out waiting for the Minecraft server to verify a Custom Tag Voucher for **" + ign + "** (custom.yml was rolled back). Please check if the server is online/lagging and verify in-game before retrying."
+        );
     }
 
     public static final class VoucherMissingException extends RuntimeException {
@@ -213,29 +326,79 @@ public final class PterodactylTagService {
         }
     }
 
+    public static final class VoucherTimeoutException extends RuntimeException {
+        public VoucherTimeoutException(String message) {
+            super(message);
+        }
+    }
+
+    public static final class OperationInProgressException extends RuntimeException {
+        public OperationInProgressException(String message) {
+            super(message);
+        }
+    }
+
     private static final class VoucherCheckResult {
         final boolean success;
+        final boolean timedOut;
         final String detail;
 
-        VoucherCheckResult(boolean success, String detail) {
+        VoucherCheckResult(boolean success, boolean timedOut, String detail) {
             this.success = success;
+            this.timedOut = timedOut;
             this.detail = detail;
         }
     }
 
     private static InsertResult upsertInCustomYml(String yaml, String ign, String targetDisplayKey, String escapedTag) {
-        String[] rawLines = yaml.replace("\r\n", "\n").replace("\r", "\n").split("\n", -1);
-        List<String> lines = new ArrayList<>();
+        if (yaml == null || yaml.trim().isEmpty()) {
+            throw new IllegalStateException("custom.yml is empty — aborting before touching any voucher.");
+        }
+
+        String normalized = yaml.replace("\r\n", "\n").replace("\r", "\n");
+        String[] rawLines = normalized.split("\n", -1);
+        List<String> lines = new ArrayList<>(rawLines.length + 4);
         for (String l : rawLines) {
             lines.add(l);
         }
 
-        Pattern entryPattern = Pattern.compile("^  ([^\\s:#][^:]*):\\s*$");
+        // Locate the top-level 'tags:' section (column 0, optional empty map/list or comment)
+        Pattern tagsSectionPattern = Pattern.compile("^tags\\s*:\\s*(\\{\\s*\\}|\\[\\s*\\])?\\s*(#.*)?$");
+        int tagsStartIdx = -1;
+        for (int i = 0; i < lines.size(); i++) {
+            if (tagsSectionPattern.matcher(lines.get(i)).matches()) {
+                tagsStartIdx = i;
+                break;
+            }
+        }
+        if (tagsStartIdx == -1) {
+            throw new IllegalStateException("custom.yml is missing a top-level 'tags:' section — aborting before touching any voucher.");
+        }
+
+        // Normalize inline empty `tags: {}` or `tags: []` to `tags:` so child entries parse cleanly
+        if (lines.get(tagsStartIdx).matches("^tags\\s*:\\s*(\\{\\s*\\}|\\[\\s*\\])\\s*(#.*)?$")) {
+            lines.set(tagsStartIdx, "tags:");
+        }
+
+        // Determine the exclusive end index of the `tags:` section (next top-level non-comment line or EOF)
+        int tagsEndIdx = lines.size();
+        for (int i = tagsStartIdx + 1; i < lines.size(); i++) {
+            String line = lines.get(i);
+            if (line.isEmpty()) continue;
+            char first = line.charAt(0);
+            if (!Character.isWhitespace(first) && first != '#') {
+                tagsEndIdx = i;
+                break;
+            }
+        }
+
+        Pattern entryPattern = Pattern.compile("^  ([^\\s:#][^:]*):\\s*(#.*)?$");
         Pattern displayKeyPattern = Pattern.compile("^    (display(\\d*))\\s*:");
 
+        // Search ONLY within the 'tags:' section [tagsStartIdx + 1, tagsEndIdx)
         int playerHeaderIdx = -1;
         String resolvedIgn = ign;
-        for (int i = 0; i < lines.size(); i++) {
+        for (int i = tagsStartIdx + 1; i < tagsEndIdx; i++) {
             Matcher m = entryPattern.matcher(lines.get(i));
             if (m.matches() && m.group(1).trim().equalsIgnoreCase(ign)) {
                 playerHeaderIdx = i;
@@ -246,10 +409,21 @@ public final class PterodactylTagService {
 
         if (playerHeaderIdx == -1) {
             String keyToUse = (targetDisplayKey != null && !targetDisplayKey.isEmpty()) ? targetDisplayKey : "display";
-            StringBuilder sb = new StringBuilder(yaml.replaceAll("\\s+$", ""));
-            sb.append("\n\n  ").append(ign).append(":\n");
-            sb.append("    ").append(keyToUse).append(": \"").append(escapedTag).append("\"\n");
-            return new InsertResult(sb.toString(), ign, keyToUse, false);
+            int insertAt = tagsEndIdx;
+            // Walk back past trailing blank lines inside `tags:` so new entries stay cleanly inside `tags:`
+            while (insertAt > tagsStartIdx + 1 && lines.get(insertAt - 1).trim().isEmpty()) {
+                insertAt--;
+            }
+
+            List<String> block = new ArrayList<>();
+            if (insertAt > tagsStartIdx + 1) {
+                block.add("");
+            }
+            block.add("  " + ign + ":");
+            block.add("    " + keyToUse + ": \"" + escapedTag + "\"");
+            lines.addAll(insertAt, block);
+
+            return new InsertResult(joinLines(lines), ign, keyToUse, false);
         }
 
         int sectionEnd = playerHeaderIdx + 1;
@@ -257,7 +431,7 @@ public final class PterodactylTagService {
         int maxDisplayNum = 0;
         int targetLineIdx = -1;
 
-        while (sectionEnd < lines.size()) {
+        while (sectionEnd < tagsEndIdx) {
             String line = lines.get(sectionEnd);
             if (!line.trim().isEmpty() && !line.startsWith("    ")) {
                 break;
@@ -298,12 +472,20 @@ public final class PterodactylTagService {
             lines.add(insertAt, "    " + finalKey + ": \"" + escapedTag + "\"");
         }
 
+        return new InsertResult(joinLines(lines), resolvedIgn, finalKey, wasUpdate);
+    }
+
+    private static String joinLines(List<String> lines) {
         StringBuilder out = new StringBuilder();
         for (int i = 0; i < lines.size(); i++) {
             out.append(lines.get(i));
             if (i < lines.size() - 1) out.append('\n');
         }
-        return new InsertResult(out.toString(), resolvedIgn, finalKey, wasUpdate);
+        String result = out.toString();
+        if (!result.endsWith("\n")) {
+            result += "\n";
+        }
+        return result;
     }
 
     private static void sendConsoleCommand(String baseUrl, String serverId, String apiKey, String command) throws Exception {
@@ -410,12 +592,14 @@ public final class PterodactylTagService {
         public final String permission;
         public final String displayKey;
         public final boolean wasUpdate;
+        public final String warning;
 
-        AddResult(String ign, String permission, String displayKey, boolean wasUpdate) {
+        AddResult(String ign, String permission, String displayKey, boolean wasUpdate, String warning) {
             this.ign = ign;
             this.permission = permission;
             this.displayKey = displayKey;
             this.wasUpdate = wasUpdate;
+            this.warning = warning;
         }
     }
 }

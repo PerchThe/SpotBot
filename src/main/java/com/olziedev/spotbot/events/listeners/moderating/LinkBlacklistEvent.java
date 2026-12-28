@@ -37,13 +37,20 @@ public class LinkBlacklistEvent extends SpotEvent {
     }
 
     private void event(Member member, Message message, TextChannel channel) {
+        if (member == null || member.getUser().isBot()) return;
         String content = message.getContentRaw();
         Matcher matches = URL_PATTERN.matcher(content);
         while (matches.find()) {
-            String url = matches.group().replace("https://www.", "").replace("http://www.", "").replace("http//", "").replace("https://", "");
-            if (!blacklisted.contains(url)) continue;
+            String url = matches.group().toLowerCase()
+                    .replace("https://www.", "")
+                    .replace("http://www.", "")
+                    .replace("http://", "")
+                    .replace("https://", "")
+                    .replace("ftp://", "");
+            boolean matched = blacklisted.stream().anyMatch(b -> b != null && b.equalsIgnoreCase(url));
+            if (!matched) continue;
 
-            this.punishmentCreator.create(member.getIdLong(), null, false, x -> message.delete().queue());
+            this.punishmentCreator.create(member.getIdLong(), channel, false, x -> message.delete().queue(null, err -> {}));
             return;
         }
     }

@@ -62,7 +62,7 @@ unban-command:
     user:
       name: "userid"
       description: "The user to unban."
-      type: "NUMBER"
+      type: "STRING"
       required: true
 timeout-command:
   command: "mute"
