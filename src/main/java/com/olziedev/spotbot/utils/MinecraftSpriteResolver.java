@@ -27,8 +27,8 @@ public final class MinecraftSpriteResolver {
 
     public static final Pattern TOKEN_PATTERN = Pattern.compile(":(head:[A-Za-z0-9_]{3,16}|[A-Za-z0-9_]{2,48}):");
 
-    private static final String ASSET_BASE = "https://assets.mcasset.cloud/26.1/assets/minecraft/textures/";
-    private static final String ASSET_FALLBACK = "https://cdn.jsdelivr.net/gh/InventivetalentDev/minecraft-assets@1.21.11/assets/minecraft/textures/";
+    private static final String ASSET_BASE = "https://assets.mcasset.cloud/26.3/assets/minecraft/textures/";
+    private static final String ASSET_FALLBACK = "https://assets.mcasset.cloud/26.1/assets/minecraft/textures/";
 
     private static final BufferedImage MISSING = new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB);
     private static final Map<String, BufferedImage> SPRITE_CACHE = new ConcurrentHashMap<>();
@@ -456,8 +456,8 @@ public final class MinecraftSpriteResolver {
             "verdant_froglight", "block/verdant_froglight_side",
             "peony", "block/peony_top",
             "rose_bush", "block/rose_bush_top",
-            "purpur_pillar", "block/purpur_pillar_side",
-            "quartz_pillar", "block/quartz_pillar_side",
+            "purpur_pillar", "block/purpur_pillar",
+            "quartz_pillar", "block/quartz_pillar",
             "reinforced_deepslate", "block/reinforced_deepslate_side",
             "scaffolding", "block/scaffolding_side",
             "shelf_mushroom", "block/shelf_mushroom_particle",
@@ -550,6 +550,12 @@ public final class MinecraftSpriteResolver {
         }
         if (s.contains("<3")) {
             s = s.replace("<3", "\u2764");
+        }
+        if (s.contains("^2")) {
+            s = s.replace("^2", "\u00B2");
+        }
+        if (s.contains("^1")) {
+            s = s.replace("^1", "\u00B9");
         }
         if (s.indexOf(':') < 0) return s;
         StringBuilder sb = new StringBuilder(s.length());

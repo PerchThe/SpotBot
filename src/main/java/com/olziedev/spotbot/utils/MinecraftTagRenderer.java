@@ -77,6 +77,7 @@ public final class MinecraftTagRenderer {
         list.add(new String[]{"\uD83D\uDC10", ":goat:"});          // 🐐
         list.add(new String[]{"\uD83E\uDD87", ":bat:"});           // 🦇
         list.add(new String[]{"\uD83D\uDD77", ":spider:"});        // 🕷️
+        list.add(new String[]{"\uD83E\uDDDF", ":zombie:"});        // 🧟
         list.add(new String[]{"\uD83D\uDC09", ":dragon:"});        // 🐉
         list.add(new String[]{"\u26C4", ":snowman:"});             // ⛄ (Discord :snowman:)
         list.add(new String[]{"\u2603", ":snowman:"});             // ☃️ (Discord :snowman2:)
