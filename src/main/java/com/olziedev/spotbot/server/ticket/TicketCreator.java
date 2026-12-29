@@ -201,6 +201,7 @@ public class TicketCreator {
                         String answerEntry = Configuration.getConfig().getString("settings.ticket.categories." + category.getKey() + ".ticket-answers-entry");
                         String detectedTag = null;
                         String detectedIgn = member.getEffectiveName();
+                        boolean isCustomTagChannel = channel.getName().toLowerCase().startsWith("customtag-");
                         for (int i = 0; i < category.getQuestions().size() && i < answers.size(); i++) {
                             Message ansMsg = answers.get(i);
                             String answer = ansMsg.getContentRaw();
@@ -208,16 +209,30 @@ public class TicketCreator {
                                 answer = "*(Attachment)*";
                             }
                             String question = category.getQuestions().get(i);
-                            questionsAnswers.append(answerEntry.replace("%question%", question).replace("%answer%", answer));
-                            if (detectedTag == null && MinecraftTagRenderer.containsMinecraftFormatting(answer)) {
-                                List<String> blocks = MinecraftTagRenderer.extractTagBlocks(answer);
-                                if (!blocks.isEmpty()) {
-                                    detectedTag = blocks.get(0);
+                            boolean isIgnQuestion = question.toLowerCase().contains("in-game name");
+                            boolean isTagQuestion = !isIgnQuestion && !answer.equals("*(Attachment)*")
+                                    && ((isCustomTagChannel && i == 0) || MinecraftTagRenderer.containsMinecraftFormatting(answer));
+
+                            String displayAnswer = answer;
+                            if (isTagQuestion) {
+                                String sanitized = MinecraftTagRenderer.sanitizeTagString(answer);
+                                if (!sanitized.isEmpty()) {
+                                    displayAnswer = MinecraftTagRenderer.formatForDiscordCode(sanitized);
+                                    if (detectedTag == null) {
+                                        if (isCustomTagChannel && i == 0) {
+                                            detectedTag = sanitized;
+                                        } else {
+                                            List<String> blocks = MinecraftTagRenderer.extractTagBlocks(answer);
+                                            if (!blocks.isEmpty()) {
+                                                detectedTag = blocks.get(0);
+                                            }
+                                        }
+                                    }
                                 }
-                            } else if (detectedTag == null && i == 0 && channel.getName().toLowerCase().startsWith("customtag-") && !answer.trim().isEmpty() && !answer.equals("*(Attachment)*")) {
-                                detectedTag = answer.trim();
                             }
-                            if (question.toLowerCase().contains("in-game name") && !answer.trim().isEmpty()) {
+
+                            questionsAnswers.append(answerEntry.replace("%question%", question).replace("%answer%", displayAnswer));
+                            if (isIgnQuestion && !answer.trim().isEmpty()) {
                                 IgnValidator.ValidationResult vr = IgnValidator.validate(answer.trim());
                                 detectedIgn = vr.valid ? vr.canonicalName : answer.trim();
                             }

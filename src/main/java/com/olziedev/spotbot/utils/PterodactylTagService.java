@@ -173,7 +173,7 @@ public final class PterodactylTagService {
                         ? existingBinding.displayKey
                         : null;
 
-                String cleanTag = rawTag.replace("\r", "").replace("\n", " ").trim();
+                String cleanTag = MinecraftTagRenderer.sanitizeTagString(rawTag);
                 String yamlTag = cleanTag.replace("\\", "\\\\").replace("\"", "\\\"");
 
                 // 1. Read & validate custom.yml FIRST (before touching any voucher!)

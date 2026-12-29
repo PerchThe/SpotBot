@@ -248,44 +248,179 @@ public final class MinecraftTagRenderer {
         return false;
     }
 
+    /**
+     * Strips any outer Discord code wrappers (`...`, ``...``, ```...```, ```lang\n...\n```)
+     * and collapses accidental newlines into a single clean Minecraft tag string.
+     */
+    public static String sanitizeTagString(String raw) {
+        if (raw == null) return "";
+        String s = raw.replace("\r\n", "\n").replace("\r", "\n").trim();
+
+        // Repeatedly unwrap matching outer backtick fences/inline-code wrappers
+        boolean changed = true;
+        while (changed && s.length() >= 2) {
+            changed = false;
+            if (s.startsWith("```") && s.endsWith("```") && s.length() >= 6) {
+                String inner = s.substring(3, s.length() - 3);
+                // Strip optional language tag on first line (e.g. ```txt\n...)
+                int nl = inner.indexOf('\n');
+                if (nl >= 0) {
+                    String first = inner.substring(0, nl).trim();
+                    if (first.matches("[A-Za-z0-9_-]{1,16}") && !containsMinecraftFormatting(first)) {
+                        inner = inner.substring(nl + 1);
+                    }
+                }
+                s = inner.trim();
+                changed = true;
+            } else if (s.startsWith("`") && s.endsWith("`")) {
+                int lead = 0;
+                while (lead < s.length() && s.charAt(lead) == '`') lead++;
+                int trail = 0;
+                while (trail < s.length() && s.charAt(s.length() - 1 - trail) == '`') trail++;
+                int strip = Math.min(lead, trail);
+                if (strip > 0 && strip * 2 < s.length()) {
+                    s = s.substring(strip, s.length() - strip).trim();
+                    changed = true;
+                }
+            }
+        }
+
+        // Collapse newlines smartly: join directly if next line starts with a color/hex code, else single space
+        if (s.indexOf('\n') >= 0) {
+            String[] parts = s.split("\n");
+            StringBuilder joined = new StringBuilder();
+            for (String part : parts) {
+                String t = part.trim();
+                if (t.isEmpty()) continue;
+                if (joined.length() > 0) {
+                    char first = t.charAt(0);
+                    boolean startsWithColor = (first == '&' || first == '\u00A7' || first == '#');
+                    char prevLast = joined.charAt(joined.length() - 1);
+                    if (!startsWithColor && !Character.isWhitespace(prevLast)) {
+                        joined.append(' ');
+                    }
+                }
+                joined.append(t);
+            }
+            s = joined.toString();
+        }
+        return s.trim();
+    }
+
+    /**
+     * Wraps a tag string in Discord inline code so Discord won't convert :shortcodes: into emojis
+     * or mangle underscores/asterisks into markdown italics/bold.
+     */
+    public static String formatForDiscordCode(String tag) {
+        String clean = sanitizeTagString(tag);
+        if (clean.isEmpty()) return "";
+        if (!clean.contains("`")) {
+            return "`" + clean + "`";
+        }
+        // If tag itself somehow contains a backtick, use double backticks with padding spaces
+        return "`` " + clean.replace("``", "` `") + " ``";
+    }
+
     public static List<String> extractTagBlocks(String message) {
         List<String> blocks = new ArrayList<>();
         if (message == null) return blocks;
 
-        String[] lines = message.replace("\r\n", "\n").replace("\r", "\n").split("\n");
+        String normalized = message.replace("\r\n", "\n").replace("\r", "\n").trim();
+        if (normalized.isEmpty()) return blocks;
+
+        // If the entire message is wrapped in a single code fence or inline backticks, treat it as one tag block
+        if ((normalized.startsWith("```") && normalized.endsWith("```") && normalized.indexOf("```", 3) == normalized.length() - 3)
+                || (normalized.startsWith("`") && normalized.endsWith("`") && !normalized.contains("\n"))) {
+            String unwrapped = sanitizeTagString(normalized);
+            if (!unwrapped.isEmpty() && containsMinecraftFormatting(unwrapped)) {
+                blocks.add(unwrapped);
+                return blocks;
+            }
+        }
+
+        String[] lines = normalized.split("\n");
         StringBuilder current = new StringBuilder();
+        boolean insideFence = false;
+        StringBuilder fenceBuf = new StringBuilder();
 
         for (String rawLine : lines) {
             String trimmed = rawLine.trim();
-            if (trimmed.startsWith("```") || trimmed.equals("`")) {
+
+            // Handle fenced code blocks (``` ... ```)
+            if (trimmed.startsWith("```")) {
+                if (!insideFence && trimmed.endsWith("```") && trimmed.length() > 6) {
+                    // Single-line fenced code block: ```tag here```
+                    String single = sanitizeTagString(trimmed);
+                    if (!single.isEmpty() && containsMinecraftFormatting(single)) {
+                        if (current.length() > 0) {
+                            blocks.add(sanitizeTagString(current.toString()));
+                            current.setLength(0);
+                        }
+                        blocks.add(single);
+                    }
+                    continue;
+                }
+                if (!insideFence) {
+                    if (current.length() > 0) {
+                        blocks.add(sanitizeTagString(current.toString()));
+                        current.setLength(0);
+                    }
+                    insideFence = true;
+                    fenceBuf.setLength(0);
+                    String afterOpen = trimmed.substring(3).trim();
+                    if (!afterOpen.isEmpty() && (!afterOpen.matches("[A-Za-z0-9_-]{1,16}") || containsMinecraftFormatting(afterOpen))) {
+                        fenceBuf.append(afterOpen);
+                    }
+                } else {
+                    insideFence = false;
+                    String content = sanitizeTagString(fenceBuf.toString());
+                    if (!content.isEmpty() && containsMinecraftFormatting(content)) {
+                        blocks.add(content);
+                    }
+                    fenceBuf.setLength(0);
+                }
                 continue;
             }
-            if (trimmed.startsWith("`") && trimmed.endsWith("`") && trimmed.length() > 2) {
-                trimmed = trimmed.substring(1, trimmed.length() - 1).trim();
+
+            if (insideFence) {
+                if (fenceBuf.length() > 0) fenceBuf.append('\n');
+                fenceBuf.append(trimmed);
+                continue;
             }
+
+            if (trimmed.equals("`")) {
+                continue;
+            }
+            trimmed = sanitizeTagString(trimmed);
 
             if (trimmed.isEmpty()) {
                 if (current.length() > 0) {
-                    blocks.add(current.toString());
+                    blocks.add(sanitizeTagString(current.toString()));
                     current.setLength(0);
                 }
                 continue;
             }
 
             if (containsMinecraftFormatting(trimmed)) {
-                if (current.length() > 0 && !Character.isWhitespace(current.charAt(current.length() - 1))) {
-                    current.append(' ');
+                if (current.length() > 0) {
+                    current.append('\n');
                 }
                 current.append(trimmed);
             } else {
                 if (current.length() > 0) {
-                    blocks.add(current.toString());
+                    blocks.add(sanitizeTagString(current.toString()));
                     current.setLength(0);
                 }
             }
         }
+        if (insideFence && fenceBuf.length() > 0) {
+            String content = sanitizeTagString(fenceBuf.toString());
+            if (!content.isEmpty() && containsMinecraftFormatting(content)) {
+                blocks.add(content);
+            }
+        }
         if (current.length() > 0) {
-            blocks.add(current.toString());
+            blocks.add(sanitizeTagString(current.toString()));
         }
         return blocks;
     }
