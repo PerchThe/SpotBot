@@ -573,8 +573,8 @@ public final class MinecraftTagRenderer {
             cleanName = cleanName.substring(0, 20);
         }
 
-        List<StyledToken> tagTokens = tokenize(rawTag);
-        String chatLine = "&f" + cleanName + " " + rawTag;
+        List<StyledToken> tagTokens = tokenize(MinecraftSpriteResolver.expandClassicEmojis(rawTag));
+        String chatLine = "&f" + cleanName + " " + MinecraftSpriteResolver.expandClassicEmojis(rawTag);
         List<StyledToken> chatTokens = tokenize(chatLine);
 
         // Minecraft pixel unit scale (even integer units so Unifont's 0.5-MC-px grid aligns to exact pixels!):
@@ -631,7 +631,7 @@ public final class MinecraftTagRenderer {
     private static int measureTokens(List<StyledToken> tokens, int unit) {
         int x = 0;
         for (StyledToken token : tokens) {
-            if (token.emojiCode != null) {
+            if (token.spriteImage != null || token.emojiCode != null) {
                 x += 9 * unit;
                 continue;
             }
@@ -664,6 +664,15 @@ public final class MinecraftTagRenderer {
                     (fg.getGreen() & 0xFC) >> 2,
                     (fg.getBlue() & 0xFC) >> 2
             );
+
+            if (token.spriteImage != null) {
+                int size = 8 * unit;
+                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
+                g.drawImage(token.spriteImage, x, topY, size, size, null);
+                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+                x += 9 * unit;
+                continue;
+            }
 
             if (token.emojiCode != null) {
                 BufferedImage emojiImg = fetchTwemoji(token.emojiCode);
@@ -847,6 +856,21 @@ public final class MinecraftTagRenderer {
                 }
             }
 
+            // EvergreenChat Minecraft :sprite:, :mob:, :item:, :block:, :head:<user>: tokens
+            if (c == ':') {
+                Matcher spriteMatcher = MinecraftSpriteResolver.TOKEN_PATTERN.matcher(input);
+                spriteMatcher.region(i, len);
+                if (spriteMatcher.lookingAt()) {
+                    String spriteToken = spriteMatcher.group(1);
+                    BufferedImage spriteImg = MinecraftSpriteResolver.resolveSprite(spriteToken);
+                    if (spriteImg != null) {
+                        out.add(new StyledToken(0, null, spriteImg, color, bold, italic, underline, strikethrough));
+                        i = spriteMatcher.end();
+                        continue;
+                    }
+                }
+            }
+
             int cp = input.codePointAt(i);
             int charCount = Character.charCount(cp);
 
@@ -881,7 +905,7 @@ public final class MinecraftTagRenderer {
                     if (k > 0) codeBuilder.append('-');
                     codeBuilder.append(Integer.toHexString(seq.get(k)).toLowerCase(Locale.ROOT));
                 }
-                out.add(new StyledToken(cp, codeBuilder.toString(), color, bold, italic, underline, strikethrough));
+                out.add(new StyledToken(cp, codeBuilder.toString(), null, color, bold, italic, underline, strikethrough));
                 i = nextIdx;
                 continue;
             }
@@ -891,7 +915,7 @@ public final class MinecraftTagRenderer {
                 continue;
             }
 
-            out.add(new StyledToken(cp, null, color, bold, italic, underline, strikethrough));
+            out.add(new StyledToken(cp, null, null, color, bold, italic, underline, strikethrough));
             i += charCount;
         }
         return out;
@@ -978,15 +1002,17 @@ public final class MinecraftTagRenderer {
     private static final class StyledToken {
         final int codePoint;
         final String emojiCode;
+        final BufferedImage spriteImage;
         final Color color;
         final boolean bold;
         final boolean italic;
         final boolean underline;
         final boolean strikethrough;
 
-        StyledToken(int codePoint, String emojiCode, Color color, boolean bold, boolean italic, boolean underline, boolean strikethrough) {
+        StyledToken(int codePoint, String emojiCode, BufferedImage spriteImage, Color color, boolean bold, boolean italic, boolean underline, boolean strikethrough) {
             this.codePoint = codePoint;
             this.emojiCode = emojiCode;
+            this.spriteImage = spriteImage;
             this.color = color;
             this.bold = bold;
             this.italic = italic;
