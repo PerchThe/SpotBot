@@ -306,9 +306,14 @@ public class TicketCreator {
                         if (detectedTag != null) {
                             try {
                                 byte[] png = MinecraftTagRenderer.renderTagPreview(detectedTag, detectedIgn);
+                                String previewDesc = "Here's how your tag will look in Minecraft! This is your last chance to tweak anything, changes afterhand are not done!";
+                                String previewCode = MinecraftTagRenderer.formatForDiscordCode(detectedTag);
+                                if (!previewCode.isEmpty() && previewCode.length() <= 1500) {
+                                    previewDesc += "\n**Tag:** " + previewCode;
+                                }
                                 EmbedBuilder preview = new EmbedBuilder()
                                         .setTitle("Minecraft Tag Preview")
-                                        .setDescription("Here's how your tag will look in Minecraft! This is your last chance to tweak anything, changes afterhand are not done!")
+                                        .setDescription(previewDesc)
                                         .setColor(new Color(0x7DB597))
                                         .setImage("attachment://tag-preview.png");
                                 MessageAction previewAction = channel.sendMessageEmbeds(preview.build())

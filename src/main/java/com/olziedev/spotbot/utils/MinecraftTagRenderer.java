@@ -36,6 +36,91 @@ public final class MinecraftTagRenderer {
     private static final Pattern BARE_HEX_PATTERN = Pattern.compile("(?i)#[0-9a-f]{6}");
     private static final Pattern LEGACY_CODE_PATTERN = Pattern.compile("(?i)[&\u00A7][0-9a-fk-or]");
     private static final Pattern SINGLE_MC_CODE_PATTERN = Pattern.compile("(?i)(?:^|\\s)[&\u00A7][0-9a-fk-or](?=\\S)");
+    private static final Pattern DISCORD_CUSTOM_EMOJI_PATTERN = Pattern.compile("<a?:([A-Za-z0-9_]{2,48}):\\d+>");
+
+    /**
+     * Maps Discord-converted Unicode emojis back to EvergreenChat's in-game :sprite: shortcodes.
+     * Ordered longest-first so multi-codepoint ZWJ / FE0F sequences match before single codepoints.
+     * Note: U+2764+FE0F (❤️ from Discord :heart:) maps to :heart:, while bare U+2764 (❤) is left
+     * untouched so players pasting colored text hearts keep them as tintable Unicode.
+     */
+    private static final List<String[]> DISCORD_EMOJI_TO_MC_SPRITE;
+    static {
+        List<String[]> list = new ArrayList<>();
+        // Multi-codepoint & FE0F-specific sequences first
+        list.add(new String[]{"\uD83D\uDC3B\u200D\u2744\uFE0F", ":polar_bear:"}); // 🐻‍❄️
+        list.add(new String[]{"\uD83D\uDC3B\u200D\u2744", ":polar_bear:"});       // 🐻‍❄
+        list.add(new String[]{"\uD83D\uDC08\u200D\u2B1B", ":black_cat:"});        // 🐈‍⬛
+        list.add(new String[]{"\u2764\uFE0F", ":heart:"});                         // ❤️ (only FE0F form)
+        // Mob heads & shortcuts
+        list.add(new String[]{"\uD83D\uDC1D", ":bee:"});           // 🐝
+        list.add(new String[]{"\uD83D\uDC31", ":cat:"});           // 🐱
+        list.add(new String[]{"\uD83D\uDC36", ":dog:"});           // 🐶
+        list.add(new String[]{"\uD83D\uDC3A", ":wolf:"});          // 🐺
+        list.add(new String[]{"\uD83E\uDD8A", ":fox:"});           // 🦊
+        list.add(new String[]{"\uD83D\uDC38", ":frog:"});          // 🐸
+        list.add(new String[]{"\uD83D\uDC3C", ":panda:"});         // 🐼
+        list.add(new String[]{"\uD83D\uDC37", ":pig:"});           // 🐷
+        list.add(new String[]{"\uD83D\uDC2E", ":cow:"});           // 🐮
+        list.add(new String[]{"\uD83D\uDC11", ":sheep:"});         // 🐑
+        list.add(new String[]{"\uD83D\uDC14", ":chicken:"});       // 🐔
+        list.add(new String[]{"\uD83D\uDC30", ":rabbit:"});        // 🐰
+        list.add(new String[]{"\uD83E\uDD9C", ":parrot:"});        // 🦜
+        list.add(new String[]{"\uD83D\uDC22", ":turtle:"});        // 🐢
+        list.add(new String[]{"\uD83D\uDC2C", ":dolphin:"});       // 🐬
+        list.add(new String[]{"\uD83E\uDD91", ":squid:"});         // 🦑
+        list.add(new String[]{"\uD83D\uDC2B", ":camel:"});         // 🐫 (Discord :camel:)
+        list.add(new String[]{"\uD83D\uDC2A", ":camel:"});         // 🐪 (Discord :dromedary_camel:)
+        list.add(new String[]{"\uD83D\uDC34", ":horse:"});         // 🐴
+        list.add(new String[]{"\uD83E\uDECF", ":donkey:"});        // 🫏
+        list.add(new String[]{"\uD83E\uDD99", ":llama:"});         // 🦙
+        list.add(new String[]{"\uD83D\uDC10", ":goat:"});          // 🐐
+        list.add(new String[]{"\uD83E\uDD87", ":bat:"});           // 🦇
+        list.add(new String[]{"\uD83D\uDD77", ":spider:"});        // 🕷️
+        list.add(new String[]{"\uD83D\uDC09", ":dragon:"});        // 🐉
+        list.add(new String[]{"\u26C4", ":snowman:"});             // ⛄ (Discord :snowman:)
+        list.add(new String[]{"\u2603", ":snowman:"});             // ☃️ (Discord :snowman2:)
+        list.add(new String[]{"\uD83D\uDC1F", ":fish:"});          // 🐟
+        list.add(new String[]{"\uD83D\uDC20", ":tropical_fish:"}); // 🐠
+        list.add(new String[]{"\uD83D\uDC80", ":skull:"});         // 💀 (bare ☠ left untouched)
+        // HUD / particle / painting / shortcut sprites
+        list.add(new String[]{"\uD83D\uDD25", ":fire:"});          // 🔥
+        list.add(new String[]{"\uD83D\uDD17", ":link:"});          // 🔗
+        list.add(new String[]{"\u2747", ":sparkle:"});             // ❇️
+        list.add(new String[]{"\uD83D\uDE20", ":angry:"});         // 😠
+        list.add(new String[]{"\u26CF", ":pick:"});                // ⛏️
+        list.add(new String[]{"\uD83D\uDC90", ":bouquet:"});       // 💐
+        // Vanilla Minecraft items & blocks whose exact names are Discord shortcodes
+        list.add(new String[]{"\uD83C\uDF4E", ":apple:"});         // 🍎
+        list.add(new String[]{"\uD83C\uDF5E", ":bread:"});         // 🍞
+        list.add(new String[]{"\uD83C\uDF82", ":cake:"});          // 🎂
+        list.add(new String[]{"\uD83C\uDF6A", ":cookie:"});        // 🍪
+        list.add(new String[]{"\uD83E\uDD5A", ":egg:"});           // 🥚
+        list.add(new String[]{"\uD83E\uDD55", ":carrot:"});        // 🥕
+        list.add(new String[]{"\uD83E\uDD54", ":potato:"});        // 🥔
+        list.add(new String[]{"\uD83C\uDF48", ":melon:"});         // 🍈
+        list.add(new String[]{"\uD83C\uDF83", ":pumpkin:"});       // 🎃
+        list.add(new String[]{"\uD83C\uDF35", ":cactus:"});        // 🌵
+        list.add(new String[]{"\uD83C\uDF8D", ":bamboo:"});        // 🎍
+        list.add(new String[]{"\uD83C\uDF3B", ":sunflower:"});     // 🌻
+        list.add(new String[]{"\uD83E\uDDB4", ":bone:"});          // 🦴
+        list.add(new String[]{"\uD83E\uDEB6", ":feather:"});       // 🪶
+        list.add(new String[]{"\uD83D\uDD14", ":bell:"});          // 🔔
+        list.add(new String[]{"\uD83D\uDD6F", ":candle:"});        // 🕯️
+        list.add(new String[]{"\uD83E\uDDED", ":compass:"});       // 🧭
+        list.add(new String[]{"\uD83E\uDEA3", ":bucket:"});        // 🪣
+        list.add(new String[]{"\uD83E\uDE9C", ":ladder:"});        // 🪜
+        list.add(new String[]{"\u26D3", ":chain:"});               // ⛓️
+        list.add(new String[]{"\uD83D\uDCD6", ":book:"});          // 📖
+        list.add(new String[]{"\uD83D\uDDFA", ":map:"});           // 🗺️
+        list.add(new String[]{"\uD83D\uDE47", ":bow:"});           // 🙇 (Discord :bow:)
+        list.add(new String[]{"\uD83E\uDDF1", ":bricks:"});        // 🧱
+        list.add(new String[]{"\uD83E\uDDFD", ":sponge:"});        // 🧽
+        list.add(new String[]{"\uD83D\uDD31", ":trident:"});       // 🔱
+        list.add(new String[]{"\uD83C\uDFEE", ":lantern:"});       // 🏮 (Discord :lantern:)
+        list.add(new String[]{"\uD83E\uDDE9", ":jigsaw:"});        // 🧩 (Discord :jigsaw:)
+        DISCORD_EMOJI_TO_MC_SPRITE = Collections.unmodifiableList(list);
+    }
 
     private static final Map<Character, Color> LEGACY_COLORS;
     static {
@@ -304,7 +389,60 @@ public final class MinecraftTagRenderer {
             }
             s = joined.toString();
         }
+        s = restoreDiscordEmojis(s);
         return s.trim();
+    }
+
+    /**
+     * Restores Discord-converted custom emojis (<:name:id> / <a:name:id>) and standard Discord
+     * Unicode emojis that collide with Evergreen's in-game :sprite: tokens (like 🐝 -> :bee:)
+     * back to their :shortcode: form. Prefixing an emoji with a backslash (\🐝) keeps it literal.
+     */
+    public static String restoreDiscordEmojis(String text) {
+        if (text == null || text.isEmpty()) return "";
+
+        // 1. Convert custom Discord server emojis (<:bee:123456789> or <a:heart:123456789>) -> :name:
+        String s = DISCORD_CUSTOM_EMOJI_PATTERN.matcher(text).replaceAll(":$1:");
+
+        // 2. Convert Discord-mangled Unicode emojis that map to Evergreen in-game :sprite: tokens
+        StringBuilder out = new StringBuilder(s.length());
+        int i = 0;
+        int len = s.length();
+        while (i < len) {
+            if (s.charAt(i) == '\\' && i + 1 < len) {
+                String[] escaped = matchDiscordEmoji(s, i + 1);
+                if (escaped != null) {
+                    int end = i + 1 + escaped[0].length();
+                    if (!escaped[0].endsWith("\uFE0F") && end < len && s.charAt(end) == '\uFE0F') {
+                        end++;
+                    }
+                    out.append(s, i + 1, end);
+                    i = end;
+                    continue;
+                }
+            }
+            String[] match = matchDiscordEmoji(s, i);
+            if (match != null) {
+                out.append(match[1]);
+                i += match[0].length();
+                if (!match[0].endsWith("\uFE0F") && i < len && s.charAt(i) == '\uFE0F') {
+                    i++;
+                }
+                continue;
+            }
+            out.append(s.charAt(i));
+            i++;
+        }
+        return out.toString();
+    }
+
+    private static String[] matchDiscordEmoji(String s, int offset) {
+        for (String[] entry : DISCORD_EMOJI_TO_MC_SPRITE) {
+            if (s.startsWith(entry[0], offset)) {
+                return entry;
+            }
+        }
+        return null;
     }
 
     /**
