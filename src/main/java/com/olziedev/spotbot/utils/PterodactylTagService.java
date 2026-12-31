@@ -45,6 +45,9 @@ public final class PterodactylTagService {
     private static final Map<String, PendingTag> PENDING = new ConcurrentHashMap<>();
     private static final Set<Long> IN_FLIGHT_CHANNELS = ConcurrentHashMap.newKeySet();
     private static final Set<String> IN_FLIGHT_PLAYERS = ConcurrentHashMap.newKeySet();
+    private static final int MAX_TAG_LENGTH = 512;
+    private static final Pattern CONTROL_AND_YAML_LINEBREAKS = Pattern.compile("[\\u0000-\\u001F\\u007F\\u0085\\u2028\\u2029]+");
+    private static final Pattern SAFE_SERVER_ID = Pattern.compile("^[A-Za-z0-9_-]{4,64}$");
     private static final ReentrantLock GLOBAL_TAG_LOCK = new ReentrantLock(true);
 
     private PterodactylTagService() {
@@ -145,6 +148,13 @@ public final class PterodactylTagService {
         baseUrl = baseUrl.replaceAll("/+$", "");
         String serverId = Configuration.getConfig().getString("settings.pterodactyl.server-id").trim();
         String apiKey = Configuration.getConfig().getString("settings.pterodactyl.api-key").trim();
+        if (!SAFE_SERVER_ID.matcher(serverId).matches()) {
+            throw new IllegalStateException("Invalid settings.pterodactyl.server-id configured.");
+        }
+        String lowerBase = baseUrl.toLowerCase(Locale.ROOT);
+        if (!lowerBase.startsWith("https://") && !lowerBase.startsWith("http://localhost") && !lowerBase.startsWith("http://127.0.0.1")) {
+            throw new IllegalStateException("Refusing insecure non-HTTPS Pterodactyl API URL.");
+        }
 
         TicketTagBinding preBinding = getTicketTagBinding(channelId);
         String cleanIgn = sanitizeIgn(requestedIgn);
@@ -173,7 +183,13 @@ public final class PterodactylTagService {
                         ? existingBinding.displayKey
                         : null;
 
-                String cleanTag = MinecraftTagRenderer.sanitizeTagString(rawTag);
+                String cleanTag = sanitizeForYamlValue(MinecraftTagRenderer.sanitizeTagString(rawTag));
+                if (cleanTag.isEmpty()) {
+                    throw new IllegalArgumentException("The tag is empty after sanitization.");
+                }
+                if (cleanTag.length() > MAX_TAG_LENGTH) {
+                    throw new IllegalArgumentException("Tag exceeds the maximum allowed length (" + MAX_TAG_LENGTH + " characters).");
+                }
                 String yamlTag = cleanTag.replace("\\", "\\\\").replace("\"", "\\\"");
 
                 // 1. Read & validate custom.yml FIRST (before touching any voucher!)
@@ -245,14 +261,16 @@ public final class PterodactylTagService {
                 try {
                     sendConsoleCommand(baseUrl, serverId, apiKey, "lp user " + result.resolvedIgn + " permission set custom." + result.resolvedIgn);
                 } catch (Exception ex) {
-                    postWarnings.append("LuckPerms command failed (`lp user ").append(result.resolvedIgn)
-                            .append(" permission set custom.").append(result.resolvedIgn).append("`): ").append(ex.getMessage());
+                    SpotBot.getLogger().error("LuckPerms command failed for " + result.resolvedIgn + ": " + ex.getMessage());
+                    postWarnings.append("LuckPerms permission grant failed (`lp user ").append(result.resolvedIgn)
+                            .append(" permission set custom.").append(result.resolvedIgn).append("`)");
                 }
                 try {
                     sendConsoleCommand(baseUrl, serverId, apiKey, "tags reload");
                 } catch (Exception ex) {
+                    SpotBot.getLogger().error("Tags reload command failed: " + ex.getMessage());
                     if (postWarnings.length() > 0) postWarnings.append("\n");
-                    postWarnings.append("Reload command failed (`/tags reload`): ").append(ex.getMessage());
+                    postWarnings.append("Tags reload failed (`/tags reload`)");
                 }
 
                 return new AddResult(
@@ -532,19 +550,28 @@ public final class PterodactylTagService {
         return respText;
     }
 
+    private static String sanitizeForYamlValue(String raw) {
+        if (raw == null) return "";
+        return CONTROL_AND_YAML_LINEBREAKS.matcher(raw).replaceAll(" ").trim();
+    }
+
     public static String sanitizeIgn(String raw) {
         if (raw == null) return "";
         String trimmed = raw.trim();
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < trimmed.length(); i++) {
             char c = trimmed.charAt(i);
-            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.') {
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
                 sb.append(c);
             } else if (sb.length() > 0) {
                 break;
             }
         }
-        return sb.toString();
+        String candidate = sb.toString();
+        if (candidate.length() < 3 || candidate.length() > 16) {
+            return "";
+        }
+        return candidate;
     }
 
     public static final class PendingTag {

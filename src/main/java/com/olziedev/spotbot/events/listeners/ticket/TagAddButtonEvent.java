@@ -64,6 +64,10 @@ public class TagAddButtonEvent extends SpotEvent {
             event.reply("This tag preview has expired — re-post the tag in this channel to generate a fresh button.").setEphemeral(true).queue();
             return;
         }
+        if (event.getChannel().getIdLong() != pending.channelId) {
+            event.reply("This tag button does not belong to this channel.").setEphemeral(true).queue();
+            return;
+        }
 
         if (isSetIgn) {
             handleSetIgn(event, member, pendingId, pending);
@@ -126,9 +130,12 @@ public class TagAddButtonEvent extends SpotEvent {
                         .setDescription(tex.getMessage())
                         .setColor(new Color(0xFFAA00));
                 hook.sendMessageEmbeds(timeoutEmbed.build()).queue();
+            } catch (IllegalArgumentException argEx) {
+                hook.sendMessage("Could not add tag: " + argEx.getMessage()).queue();
             } catch (Exception ex) {
+                SpotBot.getLogger().error("Failed to update custom tag for channel " + pending.channelId + ": " + ex.getMessage());
                 ex.printStackTrace();
-                hook.sendMessage("Failed to update tag on server (no voucher was lost): `" + ex.getMessage() + "`").queue();
+                hook.sendMessage("Failed to update tag on server (no voucher was lost). Staff: please check the SpotBot console for details.").queue();
             }
         }));
     }
@@ -175,14 +182,40 @@ public class TagAddButtonEvent extends SpotEvent {
         if (member.hasPermission(Permission.ADMINISTRATOR)) return true;
 
         Set<String> allowedRoles = new HashSet<>();
-        for (String key : Configuration.getConfig().getSection("settings.ticket.categories").singleLayerKeySet()) {
-            List<String> viewRoles = Configuration.getConfig().getStringList("settings.ticket.categories." + key + ".view-roles");
-            List<String> pingRoles = Configuration.getConfig().getStringList("settings.ticket.categories." + key + ".pinged-roles");
-            if (viewRoles != null) allowedRoles.addAll(viewRoles);
-            if (pingRoles != null) allowedRoles.addAll(pingRoles);
+
+        // 1. Explicit allow-list override if configured under settings.pterodactyl.allowed-roles
+        List<String> explicitRoles = Configuration.getConfig().getStringList("settings.pterodactyl.allowed-roles");
+        if (explicitRoles != null) {
+            for (String r : explicitRoles) {
+                if (r != null && !r.trim().isEmpty()) allowedRoles.add(r.trim());
+            }
         }
+
+        // 2. Otherwise scope strictly to the Custom Tag ticket category's staff roles
+        if (allowedRoles.isEmpty() && Configuration.getConfig().getSection("settings.ticket.categories") != null) {
+            for (String key : Configuration.getConfig().getSection("settings.ticket.categories").singleLayerKeySet()) {
+                String chName = Configuration.getConfig().getString("settings.ticket.categories." + key + ".channel-name");
+                if (chName != null && chName.toLowerCase().startsWith("customtag-")) {
+                    addCategoryRoles(allowedRoles, key);
+                }
+            }
+            // Fallback only if no customtag- category exists at all
+            if (allowedRoles.isEmpty()) {
+                for (String key : Configuration.getConfig().getSection("settings.ticket.categories").singleLayerKeySet()) {
+                    addCategoryRoles(allowedRoles, key);
+                }
+            }
+        }
+
         return member.getRoles().stream()
                 .map(ISnowflake::getId)
                 .anyMatch(allowedRoles::contains);
+    }
+
+    private void addCategoryRoles(Set<String> target, String key) {
+        List<String> viewRoles = Configuration.getConfig().getStringList("settings.ticket.categories." + key + ".view-roles");
+        List<String> pingRoles = Configuration.getConfig().getStringList("settings.ticket.categories." + key + ".pinged-roles");
+        if (viewRoles != null) target.addAll(viewRoles);
+        if (pingRoles != null) target.addAll(pingRoles);
     }
 }
