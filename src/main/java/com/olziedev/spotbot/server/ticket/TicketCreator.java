@@ -380,7 +380,7 @@ public class TicketCreator {
             }
             answers.add(event.getMessage());
             this.sendQuestionMessage(channel, member, questions, position + 1, answers, consumer);
-        }, 10, TimeUnit.MINUTES, () -> {
+        }, 1, TimeUnit.HOURS, () -> {
             ACTIVE_SETUP_CHANNELS.remove(channel.getIdLong());
             Ticket t = SpotBot.getDatabaseManager().getTicket(channel);
             if (t != null) t.deleteTicket();
